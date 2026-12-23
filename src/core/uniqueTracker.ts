@@ -2,6 +2,7 @@ import {
   createEmptyCounts,
   createEmptyIndicators,
   type AnimalProfile,
+  type AnimalTraits,
   type BBox,
   type CattleCategory,
   type CrossingEvent,
@@ -10,7 +11,12 @@ import {
   type IdentityStatus,
   type TrackedAnimal,
 } from '../types/scanner';
-import { blendSignature, compareAnimalSignatures } from './animalSignature';
+import {
+  blendSignature,
+  classifySizeByReference,
+  compareAnimalSignatures,
+  mergeAnimalTraits,
+} from './animalSignature';
 import { computeIoU } from './yoloPostprocess';
 
 interface RegisteredAnimal {
@@ -23,6 +29,7 @@ interface RegisteredAnimal {
   /** Galeria multi-ângulo de assinaturas (até MAX_TEMPLATES_PER_ANIMAL) */
   templates: Float32Array[];
   aspectRatio: number;
+  traits?: AnimalTraits;
   thumbnailDataUrl?: string;
   bestThumbScore: number;
   seenCount: number;
@@ -42,6 +49,7 @@ interface InternalUniqueTrack {
   vy: number;
   score: number;
   appearance?: Float32Array;
+  traits?: AnimalTraits;
   thumbnailDataUrl?: string;
   categoryVotes: Record<CattleCategory, number>;
   category: CattleCategory;
@@ -166,6 +174,7 @@ export class UniqueCattleTracker {
         category: p.category,
         templates,
         aspectRatio: p.aspectRatio || 1.2,
+        traits: p.traits,
         thumbnailDataUrl: p.thumbnailDataUrl,
         bestThumbScore: p.thumbnailDataUrl ? 0.6 : 0,
         seenCount: Math.max(1, p.seenCount),
@@ -177,7 +186,25 @@ export class UniqueCattleTracker {
     this.nextAnimalNumber = Math.max(this.nextAnimalNumber, maxNum + 1);
   }
 
+  private getLotReferenceHeight(): number | undefined {
+    const heights: number[] = [];
+    for (const a of this.knownAnimals) {
+      if (a.traits && a.traits.relativeHeight > 0.05) {
+        heights.push(a.traits.relativeHeight);
+      }
+    }
+    for (const t of this.tracks) {
+      if (t.missedFrames === 0 && t.traits && t.traits.relativeHeight > 0.05) {
+        heights.push(t.traits.relativeHeight);
+      }
+    }
+    if (heights.length < 2) return undefined;
+    heights.sort((a, b) => a - b);
+    return heights[Math.floor(heights.length / 2)];
+  }
+
   public exportProfiles(): AnimalProfile[] {
+    const refHeight = this.getLotReferenceHeight();
     return this.knownAnimals.map((a) => ({
       animalId: a.animalId,
       name: a.name,
@@ -189,6 +216,16 @@ export class UniqueCattleTracker {
         Array.from(t, (v) => Number(v.toFixed(4)))
       ),
       aspectRatio: Number(a.aspectRatio.toFixed(3)),
+      traits: a.traits
+        ? {
+            ...a.traits,
+            sizeClass: classifySizeByReference(
+              a.traits.relativeHeight,
+              a.traits.relativeArea,
+              refHeight
+            ),
+          }
+        : undefined,
       thumbnailDataUrl: a.thumbnailDataUrl,
       seenCount: a.seenCount,
       firstSeenAt: a.firstSeenAt,
@@ -216,6 +253,7 @@ export class UniqueCattleTracker {
   }
 
   public getActiveTracks(): TrackedAnimal[] {
+    const refHeight = this.getLotReferenceHeight();
     return this.tracks
       .filter((t) => t.missedFrames === 0)
       .map((t) => ({
@@ -230,6 +268,16 @@ export class UniqueCattleTracker {
         lastEventType: t.confirmed ? 'ENTRY' : null,
         missedFrames: t.missedFrames,
         age: t.age,
+        traits: t.traits
+          ? {
+              ...t.traits,
+              sizeClass: classifySizeByReference(
+                t.traits.relativeHeight,
+                t.traits.relativeArea,
+                refHeight
+              ),
+            }
+          : undefined,
       }));
   }
 
@@ -339,6 +387,14 @@ export class UniqueCattleTracker {
     if (bestAnimal && bestSim >= REID_MATCH_THRESHOLD) {
       bestAnimal.seenCount += 1;
       bestAnimal.lastCenter = track.center;
+      if (track.traits) {
+        bestAnimal.traits = mergeAnimalTraits(
+          bestAnimal.traits,
+          track.traits,
+          this.getLotReferenceHeight()
+        );
+        track.traits = bestAnimal.traits;
+      }
       if (track.appearance) {
         this.recordTemplateObservation(
           bestAnimal,
@@ -413,11 +469,16 @@ export class UniqueCattleTracker {
     this.indicators.byCategory.total += 1;
 
     if (track.appearance) {
+      const refHeight = this.getLotReferenceHeight();
+      const normalizedTraits = track.traits
+        ? mergeAnimalTraits(undefined, track.traits, refHeight)
+        : undefined;
       this.knownAnimals.push({
         animalId: newId,
         category: track.category,
         templates: [new Float32Array(track.appearance)],
         aspectRatio: ratio,
+        traits: normalizedTraits,
         thumbnailDataUrl: track.thumbnailDataUrl,
         bestThumbScore: track.thumbnailDataUrl ? track.score : 0,
         seenCount: 1,
@@ -472,6 +533,14 @@ export class UniqueCattleTracker {
         : new Float32Array(det.appearance);
     }
 
+    if (det.traits) {
+      track.traits = mergeAnimalTraits(
+        track.traits,
+        det.traits,
+        this.getLotReferenceHeight()
+      );
+    }
+
     track.categoryVotes[det.category] += det.score;
     const nextCategory = getWinningCategory(track.categoryVotes);
 
@@ -494,6 +563,13 @@ export class UniqueCattleTracker {
       if (registered) {
         registered.lastCenter = newCenter;
         registered.category = track.category;
+        if (det.traits) {
+          registered.traits = mergeAnimalTraits(
+            registered.traits,
+            det.traits,
+            this.getLotReferenceHeight()
+          );
+        }
         if (det.appearance && det.score >= 0.42) {
           const w = Math.max(0.01, det.bbox.x2 - det.bbox.x1);
           const h = Math.max(0.01, det.bbox.y2 - det.bbox.y1);
@@ -685,6 +761,7 @@ export class UniqueCattleTracker {
         appearance: det.appearance
           ? new Float32Array(det.appearance)
           : undefined,
+        traits: det.traits,
         thumbnailDataUrl: det.thumbnailDataUrl,
         categoryVotes: votes,
         category: det.category,

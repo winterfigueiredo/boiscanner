@@ -48,6 +48,32 @@ export interface BBox {
   y2: number;
 }
 
+export type HornStatus = 'com_chifre' | 'mocha' | 'indefinido';
+export type AnimalSizeClass = 'pequeno' | 'medio' | 'grande';
+
+export interface AnimalTraits {
+  /** Cor predominante da pelagem (ex.: Branca, Cinza, Caramelo, Marrom, Preta, Malhada) */
+  coatColor: string;
+  /** Padrão de mudança de coloração (Uniforme, Degradê, Malhada) */
+  colorPattern: string;
+  /** Intensidade de mudança de coloração [0..1] */
+  colorVariationScore: number;
+  /** Diferença de tonalidade entre dorso e ventre [0..1] */
+  dorsalVentralDelta: number;
+  /** Diferença de tonalidade entre frente/cabeça e traseira [0..1] */
+  headTailDelta: number;
+  /** Indício visual de chifre na região superior da cabeça */
+  hornStatus: HornStatus;
+  /** Pontuação de chifre [0..1] */
+  hornScore: number;
+  /** Porte relativo no lote */
+  sizeClass: AnimalSizeClass;
+  /** Altura normalizada no quadro [0..1] */
+  relativeHeight: number;
+  /** Área normalizada no quadro [0..1] */
+  relativeArea: number;
+}
+
 export interface Detection {
   bbox: BBox;
   category: CattleCategory;
@@ -55,6 +81,7 @@ export interface Detection {
   score: number;
   classIndex: number;
   appearance?: Float32Array;
+  traits?: AnimalTraits;
   thumbnailDataUrl?: string;
 }
 
@@ -140,6 +167,7 @@ export interface TrackedAnimal {
   lastEventType: FlowSemanticLabel | null;
   missedFrames: number;
   age: number;
+  traits?: AnimalTraits;
 }
 
 export interface CategoryCounts {
@@ -231,9 +259,10 @@ export interface AnimalProfile {
   purchaseDate?: string;
   affiliationId?: string;
   category: CattleCategory;
-  /** Galeria multi-ângulo de vetores de características (64-dim) */
+  /** Galeria multi-ângulo de vetores de características (72-dim) */
   templates: number[][];
   aspectRatio: number;
+  traits?: AnimalTraits;
   thumbnailDataUrl?: string;
   seenCount: number;
   firstSeenAt: number;

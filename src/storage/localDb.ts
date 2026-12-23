@@ -1,4 +1,5 @@
 import type { AnimalProfile, CountSession, DatasetSample } from '../types/scanner';
+import { formatHornLabel, formatSizeLabel } from '../core/animalSignature';
 
 const DB_NAME = 'boiscanner_db';
 const DB_VERSION = 2;
@@ -262,6 +263,32 @@ export function buildSessionCsv(session: CountSession): string {
           evt.confidence.toFixed(2),
           evt.stabilization_quality.toFixed(2),
           sanitizeCsvCell(new Date(evt.timestamp).toISOString()),
+        ].join(',')
+      );
+    }
+  }
+
+  if (session.recordedAnimals && session.recordedAnimals.length > 0) {
+    lines.push('');
+    lines.push(
+      'AnimalID,Nome,Categoria,Cor,MudancaColoracao,Chifre,Porte,AngulosGravados,VezesVisto'
+    );
+    for (const animal of session.recordedAnimals) {
+      lines.push(
+        [
+          sanitizeCsvCell(animal.animalId),
+          sanitizeCsvCell(animal.name ?? ''),
+          sanitizeCsvCell(animal.category),
+          sanitizeCsvCell(animal.traits?.coatColor ?? ''),
+          sanitizeCsvCell(animal.traits?.colorPattern ?? ''),
+          sanitizeCsvCell(
+            animal.traits ? formatHornLabel(animal.traits.hornStatus) : ''
+          ),
+          sanitizeCsvCell(
+            animal.traits ? formatSizeLabel(animal.traits.sizeClass) : ''
+          ),
+          animal.templates.length,
+          animal.seenCount,
         ].join(',')
       );
     }

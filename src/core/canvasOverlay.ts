@@ -5,6 +5,7 @@ import {
   type StabilizationFrameResult,
   type TrackedAnimal,
 } from '../types/scanner';
+import { formatHornLabel, formatSizeLabel } from './animalSignature';
 
 // Paleta Boiscanner Precision Vision
 const TECH_GREEN = '#20C997';
@@ -303,6 +304,36 @@ function drawTrackedBoxes(
         : TECH_GREEN;
     ctx.textBaseline = 'middle';
     ctx.fillText(tag, tagX + 7, tagY + tagH / 2 + 0.5);
+
+    // Sub-etiqueta compacta de características (cor, mudança de cor, porte, chifre) quando a caixa tem espaço
+    if (track.traits && w >= 68) {
+      const parts = [
+        track.traits.coatColor,
+        track.traits.colorPattern !== 'Uniforme'
+          ? track.traits.colorPattern
+          : null,
+        formatSizeLabel(track.traits.sizeClass),
+        track.traits.hornStatus !== 'indefinido'
+          ? formatHornLabel(track.traits.hornStatus)
+          : null,
+      ].filter(Boolean);
+      const subTag = parts.slice(0, 3).join(' · ');
+      ctx.font = '600 10px "Instrument Sans", system-ui, sans-serif';
+      const subW = ctx.measureText(subTag).width + 12;
+      const subH = 18;
+      const subX = Math.max(6, Math.min(width - subW - 6, x));
+      const subY = Math.max(
+        tagY + tagH + 2,
+        Math.min(height - 154, y + h + 3)
+      );
+
+      ctx.fillStyle = DARK_SURFACE;
+      ctx.beginPath();
+      ctx.roundRect(subX, subY, subW, subH, 5);
+      ctx.fill();
+      ctx.fillStyle = '#E2EBE7';
+      ctx.fillText(subTag, subX + 6, subY + subH / 2 + 0.5);
+    }
     ctx.restore();
   }
 }

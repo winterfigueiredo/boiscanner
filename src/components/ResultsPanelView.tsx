@@ -12,6 +12,7 @@ import {
   Video,
 } from 'lucide-react';
 import { CATEGORY_META, type CountSession } from '../types/scanner';
+import { formatHornLabel, formatSizeLabel } from '../core/animalSignature';
 import {
   downloadSessionCsv,
   formatSessionShareText,
@@ -246,39 +247,54 @@ export function ResultsPanelView({
                 Perfis gravados ({session.recordedAnimals.length})
               </h2>
               <span className="font-mono text-[11px] font-semibold text-light-secondary">
-                64 características · Re-ID
+                72 características · Re-ID
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {session.recordedAnimals.slice(0, 12).map((animal) => (
+            <div className="flex flex-col gap-2">
+              {session.recordedAnimals.slice(0, 15).map((animal) => (
                 <div
                   key={animal.animalId}
-                  className="flex items-center gap-2 rounded-[12px] border border-light-outline-variant bg-light-surface-container-low p-2"
+                  className="flex items-start gap-2.5 rounded-[12px] border border-light-outline-variant bg-light-surface-container-low p-2.5"
                 >
                   {animal.thumbnailDataUrl ? (
                     <img
                       src={animal.thumbnailDataUrl}
                       alt={animal.name || animal.animalId}
-                      className="h-11 w-14 shrink-0 rounded-[8px] object-cover"
+                      className="h-14 w-16 shrink-0 rounded-[8px] object-cover"
                     />
                   ) : (
-                    <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-[8px] bg-light-surface-container font-mono text-[11px] font-bold text-light-on-surface-variant">
+                    <div className="flex h-14 w-16 shrink-0 items-center justify-center rounded-[8px] bg-light-surface-container font-mono text-[12px] font-bold text-light-on-surface-variant">
                       {animal.animalId.replace('BOV-', '#')}
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-mono text-[12px] font-bold text-light-on-surface">
-                      {animal.name || animal.animalId}
-                    </p>
-                    <p className="truncate text-[11px] font-semibold text-light-on-surface-variant">
-                      {CATEGORY_META[animal.category].label} ·{' '}
-                      {animal.templates.length}{' '}
-                      {animal.templates.length === 1 ? 'ângulo' : 'ângulos'}
-                    </p>
-                    <p className="font-mono text-[10px] font-semibold text-light-tertiary">
-                      visto {animal.seenCount}×
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="truncate font-mono text-[12px] font-bold text-light-on-surface">
+                        {animal.name || animal.animalId} ·{' '}
+                        {CATEGORY_META[animal.category].label}
+                      </p>
+                      <span className="shrink-0 font-mono text-[10px] font-semibold text-light-tertiary">
+                        {animal.templates.length} âng. · {animal.seenCount}×
+                      </span>
+                    </div>
+
+                    {animal.traits ? (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        <span className="rounded-full bg-light-surface-container-lowest px-2 py-0.5 text-[10px] font-semibold text-light-on-surface ring-1 ring-light-outline-variant">
+                          Cor: {animal.traits.coatColor}
+                        </span>
+                        <span className="rounded-full bg-light-surface-container-lowest px-2 py-0.5 text-[10px] font-semibold text-light-on-surface ring-1 ring-light-outline-variant">
+                          {animal.traits.colorPattern}
+                        </span>
+                        <span className="rounded-full bg-light-surface-container-lowest px-2 py-0.5 text-[10px] font-semibold text-light-on-surface ring-1 ring-light-outline-variant">
+                          Porte: {formatSizeLabel(animal.traits.sizeClass)}
+                        </span>
+                        <span className="rounded-full bg-light-secondary-container/70 px-2 py-0.5 text-[10px] font-semibold text-light-on-secondary-container">
+                          {formatHornLabel(animal.traits.hornStatus)}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ))}

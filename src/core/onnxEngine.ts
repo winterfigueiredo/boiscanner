@@ -335,6 +335,7 @@ export class YoloOnnxEngine {
     for (const det of detections) {
       const sig = extractAnimalSignature(pre.rgba, pre.transform, det.bbox);
       det.appearance = sig.features;
+      det.traits = sig.traits;
       det.thumbnailDataUrl = this.cropThumbnail(pre.transform, det.bbox);
     }
 

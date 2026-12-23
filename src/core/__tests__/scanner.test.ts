@@ -335,18 +335,42 @@ describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => 
     expect(seenAgain.tracks[0]?.identityStatus).toBe('MATCHED');
   });
 
-  it('extrai 64 características resistentes à variação de luz e distingue pelagens diferentes', () => {
+  it('extrai 72 características (cor, mudança de coloração, chifre e tamanho) diferenciando animais distintos', () => {
     const size = 100;
-    const makeImage = (r: number, g: number, b: number, topDark = false) => {
+    const makeImage = (
+      r: number,
+      g: number,
+      b: number,
+      opts: { topDark?: boolean; drawHorns?: boolean } = {}
+    ) => {
       const rgba = new Uint8ClampedArray(size * size * 4);
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
+      // Fundo céu/pasto escuro neutro
+      for (let i = 0; i < size * size; i++) {
+        rgba[i * 4] = 35;
+        rgba[i * 4 + 1] = 55;
+        rgba[i * 4 + 2] = 35;
+        rgba[i * 4 + 3] = 255;
+      }
+      // Corpo do animal na região [10..90, 20..90]
+      for (let y = 20; y < 90; y++) {
+        for (let x = 10; x < 90; x++) {
           const idx = (y * size + x) * 4;
-          const mult = topDark && y < size / 2 ? 0.35 : 1;
+          const mult = opts.topDark && y < 55 ? 0.35 : 1;
           rgba[idx] = Math.min(255, Math.round(r * mult));
           rgba[idx + 1] = Math.min(255, Math.round(g * mult));
           rgba[idx + 2] = Math.min(255, Math.round(b * mult));
           rgba[idx + 3] = 255;
+        }
+      }
+      // Chifres finos de alto contraste no topo da cabeça (lado direito [70..86, 10..24])
+      if (opts.drawHorns) {
+        for (let y = 10; y < 24; y++) {
+          for (const hx of [74, 75, 82, 83]) {
+            const idx = (y * size + hx) * 4;
+            rgba[idx] = 245;
+            rgba[idx + 1] = 240;
+            rgba[idx + 2] = 220;
+          }
         }
       }
       return rgba;
@@ -359,19 +383,36 @@ describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => 
       origWidth: size,
       origHeight: size,
     };
-    const box = { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 };
+    const adultBox = { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 };
+    const calfBox = { x1: 0.35, y1: 0.45, x2: 0.65, y2: 0.85 };
 
-    // Mesma vaca marrom sob sol forte vs sombra
-    const cowSun = extractAnimalSignature(makeImage(180, 100, 60), transform, box);
-    const cowShade = extractAnimalSignature(makeImage(120, 68, 42), transform, box);
-    // Outra vaca malhada (dorso escuro + branco embaixo)
-    const cowSpotted = extractAnimalSignature(
-      makeImage(225, 225, 230, true),
+    // Mesma vaca caramelo sob sol forte vs sombra
+    const cowSun = extractAnimalSignature(makeImage(180, 100, 60), transform, adultBox);
+    const cowShade = extractAnimalSignature(makeImage(120, 68, 42), transform, adultBox);
+    // Outra vaca malhada com chifre
+    const cowHornedSpotted = extractAnimalSignature(
+      makeImage(225, 225, 230, { topDark: true, drawHorns: true }),
       transform,
-      box
+      adultBox
+    );
+    // Bezerro pequeno com mesma cor caramelo (tamanho bem menor -> deve diferenciar)
+    const smallCalf = extractAnimalSignature(
+      makeImage(180, 100, 60),
+      transform,
+      calfBox
     );
 
     expect(cowSun.features).toHaveLength(ANIMAL_FEATURE_DIM);
+    expect(cowHornedSpotted.traits.hornScore).toBeGreaterThan(
+      cowSun.traits.hornScore
+    );
+    expect(cowHornedSpotted.traits.colorVariationScore).toBeGreaterThan(
+      cowSun.traits.colorVariationScore
+    );
+    expect(smallCalf.traits.relativeHeight).toBeLessThan(
+      cowSun.traits.relativeHeight
+    );
+
     const sameCowSim = compareAnimalSignatures(
       cowSun.features,
       cowShade.features,
@@ -380,12 +421,20 @@ describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => 
     );
     const diffCowSim = compareAnimalSignatures(
       cowSun.features,
-      cowSpotted.features,
+      cowHornedSpotted.features,
       cowSun.aspectRatio,
-      cowSpotted.aspectRatio
+      cowHornedSpotted.aspectRatio
     );
-    expect(sameCowSim).toBeGreaterThan(0.9);
-    expect(sameCowSim).toBeGreaterThan(diffCowSim + 0.1);
+    const sizeDiffSim = compareAnimalSignatures(
+      cowSun.features,
+      smallCalf.features,
+      cowSun.aspectRatio,
+      smallCalf.aspectRatio
+    );
+
+    expect(sameCowSim).toBeGreaterThan(0.88);
+    expect(sameCowSim).toBeGreaterThan(diffCowSim + 0.12);
+    expect(sameCowSim).toBeGreaterThan(sizeDiffSim + 0.1);
   });
 });
 

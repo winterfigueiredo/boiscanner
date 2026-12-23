@@ -1,14 +1,21 @@
-import type { BBox } from '../types/scanner';
+import type {
+  AnimalSizeClass,
+  AnimalTraits,
+  BBox,
+  HornStatus,
+} from '../types/scanner';
 import type { LetterboxTransform } from './yoloPostprocess';
 
 /**
- * Dimensão fixa do vetor de características biométricas/visuais de cada animal:
- * - [0..35]:  3 faixas verticais × 12 bins HSV normalizados (dorso, costela, membros)
- * - [36..51]: grade 4×4 de contraste relativo (mapa espacial de manchas/pelagem)
- * - [52..59]: 4 quadrantes × 2 gradientes (textura horizontal e vertical)
- * - [60..63]: morfometria leve (aspectRatio, brilho, saturação média, contraste)
+ * Dimensão fixa do vetor de características biométricas/visuais de cada animal (72 dims):
+ * - [0..35]:  3 faixas verticais × 12 bins HSV normalizados (cor da pelagem)
+ * - [36..51]: grade 4×4 de contraste relativo (mudança de coloração / manchas)
+ * - [52..59]: 4 quadrantes × 2 gradientes (textura corporal)
+ * - [60..63]: morfometria base (aspectRatio, brilho, saturação média, contraste)
+ * - [64..71]: 8 traços discriminativos (chifre, picos cabeça esq/dir, delta dorso-ventre,
+ *             delta cabeça-traseira, variação de cor, altura relativa, área relativa)
  */
-export const ANIMAL_FEATURE_DIM = 64;
+export const ANIMAL_FEATURE_DIM = 72;
 
 const HSV_START = 0;
 const HSV_LEN = 36;
@@ -17,10 +24,12 @@ const PATCH_LEN = 16;
 const TEX_START = 52;
 const TEX_LEN = 8;
 const MORPH_START = 60;
+const TRAIT_START = 64;
 
 export interface ExtractedAnimalSignature {
   features: Float32Array;
   aspectRatio: number;
+  traits: AnimalTraits;
 }
 
 function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
@@ -48,9 +57,144 @@ function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   return [h, s, max];
 }
 
+function classifyCoatColor(
+  meanH: number,
+  meanS: number,
+  meanV: number,
+  torsoBimodalRatio: number
+): string {
+  // Só marca "Malhada" quando o próprio torso (sem pernas/chão) tem contraste claro+escuro real
+  if (torsoBimodalRatio >= 0.34) {
+    return 'Malhada';
+  }
+  // Pelagens acromáticas (branco, cinza, preto)
+  if (meanS < 0.24) {
+    if (meanV >= 0.62) return 'Branca';
+    if (meanV >= 0.34) return 'Cinza';
+    return 'Preta';
+  }
+  // Tons quentes (caramelo, vermelha, marrom)
+  if (meanH <= 0.16 || meanH >= 0.9) {
+    if (meanV < 0.38) return 'Marrom escura';
+    if (meanV >= 0.6 && meanS < 0.48) return 'Baia / Creme';
+    return meanH <= 0.06 || meanH >= 0.92 ? 'Vermelha' : 'Caramelo';
+  }
+  if (meanV < 0.35) return 'Preta';
+  return 'Cinza';
+}
+
+function classifyColorPattern(
+  torsoBimodalRatio: number,
+  dorsalVentralDelta: number,
+  headTailDelta: number
+): string {
+  if (torsoBimodalRatio >= 0.34) return 'Malhada';
+  if (
+    torsoBimodalRatio >= 0.16 ||
+    dorsalVentralDelta >= 0.22 ||
+    headTailDelta >= 0.16
+  ) {
+    return 'Degradê';
+  }
+  return 'Uniforme';
+}
+
+export function classifyHornStatus(hornScore: number): HornStatus {
+  if (hornScore >= 0.5) return 'com_chifre';
+  if (hornScore <= 0.27) return 'mocha';
+  return 'indefinido';
+}
+
+export function classifySizeByReference(
+  relativeHeight: number,
+  relativeArea: number,
+  referenceHeight?: number
+): AnimalSizeClass {
+  if (referenceHeight && referenceHeight > 0.05) {
+    const ratio = relativeHeight / referenceHeight;
+    if (ratio < 0.74) return 'pequeno';
+    if (ratio > 1.18) return 'grande';
+    return 'medio';
+  }
+  if (relativeHeight < 0.22 || relativeArea < 0.035) return 'pequeno';
+  if (relativeHeight > 0.46 || relativeArea > 0.16) return 'grande';
+  return 'medio';
+}
+
 /**
- * Extrai assinatura visual/morfológica de 64 dimensões resistente a variações
- * de sol/sombra, recortando 10% interno da bounding box para reduzir ruído de fundo.
+ * Analisa a faixa superior esquerda e direita da caixa (onde fica o topo da cabeça)
+ * procurando projeções estreitas de alto contraste compatíveis com chifres.
+ */
+function estimateHornSignature(
+  rgba: Uint8ClampedArray,
+  size: number,
+  rawX1: number,
+  rawY1: number,
+  rawW: number,
+  rawH: number,
+  bodyMeanV: number
+): { hornScore: number; leftPeak: number; rightPeak: number } {
+  const analyzeSide = (startRatioX: number, endRatioX: number): number => {
+    const sx1 = Math.max(1, Math.min(size - 3, Math.round(rawX1 + rawW * startRatioX)));
+    const sx2 = Math.max(sx1 + 2, Math.min(size - 2, Math.round(rawX1 + rawW * endRatioX)));
+    const sy1 = Math.max(1, Math.min(size - 3, Math.round(rawY1 - rawH * 0.04)));
+    const sy2 = Math.max(sy1 + 2, Math.min(size - 2, Math.round(rawY1 + rawH * 0.22)));
+
+    let sharpEdgePixels = 0;
+    let totalPixels = 0;
+    let peakColumnEdges = 0;
+
+    for (let x = sx1; x < sx2; x++) {
+      let colSharp = 0;
+      for (let y = sy1; y < sy2; y++) {
+        const idx = (y * size + x) * 4;
+        const idxL = (y * size + (x - 1)) * 4;
+        const idxR = (y * size + (x + 1)) * 4;
+        const idxD = ((y + 1) * size + x) * 4;
+
+        const lum = ((rgba[idx] ?? 0) * 77 + (rgba[idx + 1] ?? 0) * 150 + (rgba[idx + 2] ?? 0) * 29) >> 8;
+        const lumL = ((rgba[idxL] ?? lum) * 77 + (rgba[idxL + 1] ?? lum) * 150 + (rgba[idxL + 2] ?? lum) * 29) >> 8;
+        const lumR = ((rgba[idxR] ?? lum) * 77 + (rgba[idxR + 1] ?? lum) * 150 + (rgba[idxR + 2] ?? lum) * 29) >> 8;
+        const lumD = ((rgba[idxD] ?? lum) * 77 + (rgba[idxD + 1] ?? lum) * 150 + (rgba[idxD + 2] ?? lum) * 29) >> 8;
+
+        // Protrusão fina: contraste lateral forte em ambos os lados ou borda diagonal nítida
+        const ridge = Math.abs(2 * lum - lumL - lumR) / 255;
+        const diag = Math.abs(lum - lumD) / 255;
+        const brightContrast = Math.abs(lum / 255 - bodyMeanV);
+
+        if (ridge > 0.14 || (diag > 0.18 && brightContrast > 0.12)) {
+          sharpEdgePixels++;
+          colSharp++;
+        }
+        totalPixels++;
+      }
+      if (colSharp >= 2) peakColumnEdges++;
+    }
+
+    if (totalPixels === 0) return 0;
+    const edgeDensity = sharpEdgePixels / totalPixels;
+    const widthCols = Math.max(1, sx2 - sx1);
+    const localizedRatio = peakColumnEdges / widthCols;
+
+    // Chifre produz bordas finas e localizadas (não uma parede preenchida 100%)
+    const localizationBonus =
+      localizedRatio >= 0.08 && localizedRatio <= 0.55 ? 0.25 : 0;
+    return Math.max(0, Math.min(1, edgeDensity * 2.2 + localizationBonus));
+  };
+
+  const leftPeak = analyzeSide(0.02, 0.34);
+  const rightPeak = analyzeSide(0.66, 0.98);
+  const hornScore = Number(Math.max(leftPeak, rightPeak).toFixed(3));
+  return {
+    hornScore,
+    leftPeak: Number(leftPeak.toFixed(3)),
+    rightPeak: Number(rightPeak.toFixed(3)),
+  };
+}
+
+/**
+ * Extrai assinatura biométrica/visual completa de 72 dimensões + rótulos
+ * interpretáveis (cor, mudança de coloração, chifre e tamanho).
  */
 export function extractAnimalSignature(
   rgba: Uint8ClampedArray,
@@ -67,9 +211,11 @@ export function extractAnimalSignature(
 
   const rawW = Math.max(1, rawX2 - rawX1);
   const rawH = Math.max(1, rawY2 - rawY1);
-  const aspectRatio = Number(
-    (Math.max(0.01, bbox.x2 - bbox.x1) / Math.max(0.01, bbox.y2 - bbox.y1)).toFixed(3)
-  );
+  const normW = Math.max(0.01, bbox.x2 - bbox.x1);
+  const normH = Math.max(0.01, bbox.y2 - bbox.y1);
+  const aspectRatio = Number((normW / normH).toFixed(3));
+  const relativeArea = Number((normW * normH).toFixed(4));
+  const relativeHeight = Number(normH.toFixed(4));
 
   // Recorte interno de 10% para focar no corpo do animal e ignorar grama/cerca nas bordas
   const insetX = rawW * 0.1;
@@ -84,29 +230,57 @@ export function extractAnimalSignature(
   const stepX = Math.max(1, Math.floor(boxW / 12));
   const stepY = Math.max(1, Math.floor(boxH / 12));
 
-  // Passo 1: média de luminância e saturação da vaca (para normalização contra sol/sombra)
+  // Passo 1: média de luminância, saturação e matiz no torso central (exclui terra/sombra entre pernas)
   let totalV = 0;
   let totalS = 0;
+  let sumSinH = 0;
+  let sumCosH = 0;
   let totalSamples = 0;
+  let torsoVSum = 0;
+  let torsoSSum = 0;
+  let torsoSamples = 0;
 
   for (let y = y1; y < y2; y += stepY) {
+    const relY = (y - y1) / boxH;
+    const inTorsoY = relY >= 0.12 && relY <= 0.68;
     for (let x = x1; x < x2; x += stepX) {
+      const relX = (x - x1) / boxW;
       const idx = (y * size + x) * 4;
       const r = rgba[idx] ?? 0;
       const g = rgba[idx + 1] ?? 0;
       const b = rgba[idx + 2] ?? 0;
-      const [, s, v] = rgbToHsv(r, g, b);
+      const [h, s, v] = rgbToHsv(r, g, b);
       totalV += v;
       totalS += s;
       totalSamples++;
+      if (inTorsoY && relX >= 0.12 && relX <= 0.88) {
+        torsoVSum += v;
+        torsoSSum += s;
+        const angle = h * Math.PI * 2;
+        sumSinH += Math.sin(angle) * (s + 0.05);
+        sumCosH += Math.cos(angle) * (s + 0.05);
+        torsoSamples++;
+      }
     }
   }
 
-  const meanV = totalSamples > 0 ? totalV / totalSamples : 0.5;
-  const meanS = totalSamples > 0 ? totalS / totalSamples : 0.2;
+  const meanV = torsoSamples > 0 ? torsoVSum / torsoSamples : totalSamples > 0 ? totalV / totalSamples : 0.5;
+  const meanS = torsoSamples > 0 ? torsoSSum / torsoSamples : totalSamples > 0 ? totalS / totalSamples : 0.2;
+  let meanH = Math.atan2(sumSinH, sumCosH) / (Math.PI * 2);
+  if (meanH < 0) meanH += 1;
 
-  // Passo 2: preenche histogramas HSV por faixa, mapa espacial 4×4 e gradientes 2×2
+  // Passo 2: preenche histogramas HSV por faixa, mapa espacial 4×4, gradientes e transições de cor
   const bandCounts = [0, 0, 0];
+  const bandLumSum = [0, 0, 0];
+  const bandSatSum = [0, 0, 0];
+  let leftLumSum = 0;
+  let leftCount = 0;
+  let rightLumSum = 0;
+  let rightCount = 0;
+  let torsoDarkCount = 0;
+  let torsoLightCount = 0;
+  let torsoVarVSum = 0;
+
   const cellLumSum = new Float32Array(16);
   const cellCounts = new Uint16Array(16);
   const quadGradH = new Float32Array(4);
@@ -131,12 +305,27 @@ export function extractAnimalSignature(
       const b = rgba[idx + 2] ?? 0;
       const [h, s, v] = rgbToHsv(r, g, b);
 
-      // Luminosidade relativa ao brilho médio da vaca (resistente a nuvem/sombra)
       const relV = Math.max(0, Math.min(0.999, 0.5 + (v - meanV) * 1.4));
       varVSum += (v - meanV) * (v - meanV);
 
+      if (relY >= 0.12 && relY <= 0.68 && relX >= 0.12 && relX <= 0.88) {
+        torsoVarVSum += (v - meanV) * (v - meanV);
+        if (v < meanV - 0.18) torsoDarkCount++;
+        if (v > meanV + 0.18) torsoLightCount++;
+      }
+
+      bandLumSum[band] = (bandLumSum[band] ?? 0) + v;
+      bandSatSum[band] = (bandSatSum[band] ?? 0) + s;
+
+      if (relY <= 0.7 && relX < 0.35) {
+        leftLumSum += v;
+        leftCount++;
+      } else if (relY <= 0.7 && relX > 0.65) {
+        rightLumSum += v;
+        rightCount++;
+      }
+
       const bandOffset = HSV_START + band * 12;
-      // Soft-binning (interpolação linear) evita quedas bruscas quando a cor oscila na borda do bin
       const hPos = h * 6;
       const h0 = Math.floor(hPos) % 6;
       const h1 = (h0 + 1) % 6;
@@ -167,7 +356,6 @@ export function extractAnimalSignature(
       cellLumSum[cellIdx] = (cellLumSum[cellIdx] ?? 0) + relV;
       cellCounts[cellIdx] = (cellCounts[cellIdx] ?? 0) + 1;
 
-      // Gradiente local (textura de pelagem/contorno)
       const rightIdx = (y * size + Math.min(size - 1, x + 1)) * 4;
       const downIdx = (Math.min(size - 1, y + 1) * size + x) * 4;
       const lum = (r * 77 + g * 150 + b * 29) >> 8;
@@ -189,7 +377,6 @@ export function extractAnimalSignature(
     }
   }
 
-  // Normaliza histogramas HSV por faixa
   for (let band = 0; band < 3; band++) {
     const cnt = bandCounts[band] ?? 0;
     if (cnt > 0) {
@@ -201,13 +388,12 @@ export function extractAnimalSignature(
     }
   }
 
-  // Normaliza mapa espacial 4×4 de manchas/contraste
+  // Normaliza mapa espacial 4×4
   for (let i = 0; i < PATCH_LEN; i++) {
     const cnt = cellCounts[i] ?? 0;
     features[PATCH_START + i] = cnt > 0 ? (cellLumSum[i] ?? 0) / cnt : 0.5;
   }
 
-  // Normaliza gradientes de textura por quadrante
   for (let q = 0; q < 4; q++) {
     const cnt = quadCounts[q] ?? 0;
     features[TEX_START + q * 2] =
@@ -216,14 +402,66 @@ export function extractAnimalSignature(
       cnt > 0 ? Math.min(1, ((quadGradV[q] ?? 0) / cnt) * 4) : 0;
   }
 
-  // Morfometria leve
+  // Mudança de coloração: dorso vs meio-ventre, frente vs traseira e bimodalidade de manchas no torso
+  const topV = (bandCounts[0] ?? 0) > 0 ? (bandLumSum[0] ?? 0) / bandCounts[0]! : meanV;
+  const midV = (bandCounts[1] ?? 0) > 0 ? (bandLumSum[1] ?? 0) / bandCounts[1]! : meanV;
+  const topS = (bandCounts[0] ?? 0) > 0 ? (bandSatSum[0] ?? 0) / bandCounts[0]! : meanS;
+  const midS = (bandCounts[1] ?? 0) > 0 ? (bandSatSum[1] ?? 0) / bandCounts[1]! : meanS;
+  const dorsalVentralDelta = Number(
+    Math.min(1, Math.abs(topV - midV) + Math.abs(topS - midS) * 0.5).toFixed(3)
+  );
+
+  const leftV = leftCount > 0 ? leftLumSum / leftCount : meanV;
+  const rightV = rightCount > 0 ? rightLumSum / rightCount : meanV;
+  const headTailDelta = Number(Math.min(1, Math.abs(leftV - rightV)).toFixed(3));
+
   const stdV = totalSamples > 0 ? Math.sqrt(varVSum / totalSamples) : 0;
+  const torsoStdV = torsoSamples > 0 ? Math.sqrt(torsoVarVSum / torsoSamples) : 0;
+  const bimodalMin =
+    torsoSamples > 0
+      ? (Math.min(torsoDarkCount, torsoLightCount) * 2) / torsoSamples
+      : 0;
+  const colorVariationScore = Number(
+    Math.min(1, bimodalMin * 1.3 + torsoStdV * 1.6).toFixed(3)
+  );
+
+  // Chifre (região superior da cabeça)
+  const horn = estimateHornSignature(rgba, size, rawX1, rawY1, rawW, rawH, meanV);
+
+  // Morfometria base [60..63]
   features[MORPH_START] = Math.min(1, aspectRatio / 2.5);
   features[MORPH_START + 1] = meanV;
   features[MORPH_START + 2] = meanS;
   features[MORPH_START + 3] = Math.min(1, stdV * 3);
 
-  return { features, aspectRatio };
+  // 8 traços discriminativos [64..71]
+  features[TRAIT_START] = horn.hornScore;
+  features[TRAIT_START + 1] = horn.leftPeak;
+  features[TRAIT_START + 2] = horn.rightPeak;
+  features[TRAIT_START + 3] = dorsalVentralDelta;
+  features[TRAIT_START + 4] = headTailDelta;
+  features[TRAIT_START + 5] = colorVariationScore;
+  features[TRAIT_START + 6] = Math.min(1, relativeHeight);
+  features[TRAIT_START + 7] = Math.min(1, relativeArea * 4);
+
+  const traits: AnimalTraits = {
+    coatColor: classifyCoatColor(meanH, meanS, meanV, colorVariationScore),
+    colorPattern: classifyColorPattern(
+      colorVariationScore,
+      dorsalVentralDelta,
+      headTailDelta
+    ),
+    colorVariationScore,
+    dorsalVentralDelta,
+    headTailDelta,
+    hornStatus: classifyHornStatus(horn.hornScore),
+    hornScore: horn.hornScore,
+    sizeClass: classifySizeByReference(relativeHeight, relativeArea),
+    relativeHeight,
+    relativeArea,
+  };
+
+  return { features, aspectRatio, traits };
 }
 
 function sliceCosine(
@@ -249,9 +487,12 @@ function sliceCosine(
 }
 
 /**
- * Compara duas assinaturas de animais (64-dim) combinando cor HSV resistente a luz,
- * mapa espacial de manchas 4×4, textura e morfometria.
- * Também é retrocompatível com vetores curtos (ex.: testes unitários).
+ * Compara duas assinaturas de animais (72-dim) combinando:
+ * - Cor da pelagem HSV (36%)
+ * - Mudança de coloração / mapa espacial 4×4 (26%)
+ * - Textura (12%)
+ * - Traços discriminativos: chifre, transições de cor e tamanho/porte (26%)
+ * Com penalidades explícitas para divergência clara de chifre ou tamanho.
  */
 export function compareAnimalSignatures(
   a: ArrayLike<number>,
@@ -267,6 +508,42 @@ export function compareAnimalSignatures(
     const hsvSim = sliceCosine(a, b, HSV_START, HSV_LEN);
     const patchSim = sliceCosine(a, b, PATCH_START, PATCH_LEN);
     const texSim = sliceCosine(a, b, TEX_START, TEX_LEN);
+
+    // Similaridade L1 dos traços explícitos: chifre, mudança de coloração e tamanho
+    const hornDiff = Math.abs((a[TRAIT_START] ?? 0) - (b[TRAIT_START] ?? 0));
+    const dvDiff = Math.abs((a[TRAIT_START + 3] ?? 0) - (b[TRAIT_START + 3] ?? 0));
+    const htDiff = Math.abs((a[TRAIT_START + 4] ?? 0) - (b[TRAIT_START + 4] ?? 0));
+    const varDiff = Math.abs((a[TRAIT_START + 5] ?? 0) - (b[TRAIT_START + 5] ?? 0));
+    const heightA = a[TRAIT_START + 6] ?? 0.3;
+    const heightB = b[TRAIT_START + 6] ?? 0.3;
+    const heightRelDiff =
+      Math.abs(heightA - heightB) / Math.max(0.08, Math.max(heightA, heightB));
+
+    const traitSim = Math.max(
+      0,
+      1 -
+        (hornDiff * 0.32 +
+          varDiff * 0.24 +
+          dvDiff * 0.14 +
+          htDiff * 0.1 +
+          heightRelDiff * 0.4)
+    );
+
+    baseScore =
+      hsvSim * 0.36 + patchSim * 0.26 + texSim * 0.12 + traitSim * 0.26;
+
+    // Penalidade adicional se um animal tem chifre claro e outro é claramente mocho
+    if (hornDiff > 0.32) {
+      baseScore -= 0.1;
+    }
+    // Penalidade adicional se um animal é muito menor que o outro (ex.: bezerro vs vaca adulta)
+    if (heightRelDiff > 0.32) {
+      baseScore -= Math.min(0.14, (heightRelDiff - 0.3) * 0.35);
+    }
+  } else if (minLen >= 64) {
+    const hsvSim = sliceCosine(a, b, HSV_START, HSV_LEN);
+    const patchSim = sliceCosine(a, b, PATCH_START, PATCH_LEN);
+    const texSim = sliceCosine(a, b, TEX_START, TEX_LEN);
     const morphSim = sliceCosine(a, b, MORPH_START, 4);
     baseScore =
       hsvSim * 0.44 + patchSim * 0.32 + texSim * 0.14 + morphSim * 0.1;
@@ -276,7 +553,7 @@ export function compareAnimalSignatures(
 
   if (aspectRatioA !== undefined && aspectRatioB !== undefined) {
     const ratioDiff = Math.abs(aspectRatioA - aspectRatioB);
-    baseScore -= Math.min(0.14, ratioDiff * 0.07);
+    baseScore -= Math.min(0.12, ratioDiff * 0.06);
   }
 
   return Math.max(0, Math.min(1, baseScore));
@@ -294,4 +571,70 @@ export function blendSignature(
     out[i] = (target[i] ?? 0) * keep + (incoming[i] ?? 0) * alpha;
   }
   return out;
+}
+
+export function mergeAnimalTraits(
+  prev: AnimalTraits | undefined,
+  incoming: AnimalTraits,
+  referenceHeight?: number
+): AnimalTraits {
+  if (!prev) {
+    return {
+      ...incoming,
+      sizeClass: classifySizeByReference(
+        incoming.relativeHeight,
+        incoming.relativeArea,
+        referenceHeight
+      ),
+    };
+  }
+  const hornScore = Number((prev.hornScore * 0.7 + incoming.hornScore * 0.3).toFixed(3));
+  const colorVariationScore = Number(
+    (prev.colorVariationScore * 0.75 + incoming.colorVariationScore * 0.25).toFixed(3)
+  );
+  const dorsalVentralDelta = Number(
+    (prev.dorsalVentralDelta * 0.75 + incoming.dorsalVentralDelta * 0.25).toFixed(3)
+  );
+  const headTailDelta = Number(
+    (prev.headTailDelta * 0.75 + incoming.headTailDelta * 0.25).toFixed(3)
+  );
+  const relativeHeight = Number(
+    (prev.relativeHeight * 0.7 + incoming.relativeHeight * 0.3).toFixed(4)
+  );
+  const relativeArea = Number(
+    (prev.relativeArea * 0.7 + incoming.relativeArea * 0.3).toFixed(4)
+  );
+
+  return {
+    coatColor: incoming.coatColor,
+    colorPattern: classifyColorPattern(
+      colorVariationScore,
+      dorsalVentralDelta,
+      headTailDelta
+    ),
+    colorVariationScore,
+    dorsalVentralDelta,
+    headTailDelta,
+    hornStatus: classifyHornStatus(hornScore),
+    hornScore,
+    sizeClass: classifySizeByReference(
+      relativeHeight,
+      relativeArea,
+      referenceHeight
+    ),
+    relativeHeight,
+    relativeArea,
+  };
+}
+
+export function formatHornLabel(status: HornStatus): string {
+  if (status === 'com_chifre') return 'Com chifre';
+  if (status === 'mocha') return 'Mocha';
+  return 'Chifre indef.';
+}
+
+export function formatSizeLabel(size: AnimalSizeClass): string {
+  if (size === 'pequeno') return 'Pequeno';
+  if (size === 'grande') return 'Grande';
+  return 'Médio';
 }
