@@ -280,15 +280,15 @@ export class YoloOnnxEngine {
   }
 
   /**
-   * Extrai assinatura de cor leve (12 bins RGB) da região central da bounding box
-   * para apoiar a reidentificação de indivíduos únicos.
+   * Extrai assinatura espacial de cor em 3 faixas verticais (3 × 12 = 36 bins RGB:
+   * dorso, costela e membros) para Re-ID robusta de indivíduos únicos sem estabilização.
    */
   private extractAppearance(
     rgba: Uint8ClampedArray,
     transform: LetterboxTransform,
     bbox: BBox
   ): Float32Array {
-    const hist = new Float32Array(12);
+    const hist = new Float32Array(36);
     const size = transform.inputSize;
 
     // Converte bbox normalizada [0..1] para coordenadas do canvas letterbox
@@ -321,27 +321,37 @@ export class YoloOnnxEngine {
       )
     );
 
+    const boxH = Math.max(1, y2 - y1);
     const stepX = Math.max(1, Math.floor((x2 - x1) / 8));
-    const stepY = Math.max(1, Math.floor((y2 - y1) / 8));
-    let samples = 0;
+    const stepY = Math.max(1, Math.floor(boxH / 9));
+    const bandSamples = [0, 0, 0];
 
     for (let y = y1; y < y2; y += stepY) {
+      const band = Math.min(2, Math.floor(((y - y1) * 3) / boxH));
+      const bandOffset = band * 12;
       for (let x = x1; x < x2; x += stepX) {
         const idx = (y * size + x) * 4;
         const r = rgba[idx] ?? 0;
         const g = rgba[idx + 1] ?? 0;
         const b = rgba[idx + 2] ?? 0;
-        hist[Math.min(3, r >> 6)] = (hist[Math.min(3, r >> 6)] ?? 0) + 1;
-        hist[4 + Math.min(3, g >> 6)] = (hist[4 + Math.min(3, g >> 6)] ?? 0) + 1;
-        hist[8 + Math.min(3, b >> 6)] = (hist[8 + Math.min(3, b >> 6)] ?? 0) + 1;
-        samples++;
+        const rBin = bandOffset + Math.min(3, r >> 6);
+        const gBin = bandOffset + 4 + Math.min(3, g >> 6);
+        const bBin = bandOffset + 8 + Math.min(3, b >> 6);
+        hist[rBin] = (hist[rBin] ?? 0) + 1;
+        hist[gBin] = (hist[gBin] ?? 0) + 1;
+        hist[bBin] = (hist[bBin] ?? 0) + 1;
+        bandSamples[band] = (bandSamples[band] ?? 0) + 1;
       }
     }
 
-    if (samples > 0) {
-      const inv = 1 / samples;
-      for (let i = 0; i < 12; i++) {
-        hist[i] = (hist[i] ?? 0) * inv;
+    for (let band = 0; band < 3; band++) {
+      const samples = bandSamples[band] ?? 0;
+      if (samples > 0) {
+        const inv = 1 / samples;
+        const base = band * 12;
+        for (let i = 0; i < 12; i++) {
+          hist[base + i] = (hist[base + i] ?? 0) * inv;
+        }
       }
     }
     return hist;

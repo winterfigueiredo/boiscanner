@@ -119,24 +119,24 @@ export function ResultsPanelView({
 
       {/* Main Results */}
       <main className="flex flex-col gap-4 px-4 py-4 pb-10">
-        {/* Occupancy & Unique Individuals */}
+        {/* Unique Individuals & Final Occupancy */}
         <section
-          aria-label="Ocupação e indivíduos únicos"
+          aria-label="Indivíduos únicos e ocupação"
           className="grid grid-cols-2 items-stretch gap-3"
         >
           <article className="flex h-full flex-col justify-between gap-2 rounded-[16px] bg-light-primary p-4 text-light-on-primary">
             <header className="flex items-center justify-between gap-1">
               <h2 className="text-[12px] font-semibold text-light-on-primary/80">
-                Ocupação atual
+                Indivíduos únicos
               </h2>
-              <Eye className="h-[18px] w-[18px]" />
+              <Fingerprint className="h-[18px] w-[18px]" />
             </header>
             <div className="flex flex-col gap-1">
               <p className="font-headline text-[32px] font-extrabold leading-[36px] tabular-nums">
-                {occupancy}
+                {uniques}
               </p>
               <span className="text-[12px] font-semibold text-light-on-primary/80">
-                independente do fluxo
+                {matchedCount} reidentificações
               </span>
             </div>
           </article>
@@ -144,16 +144,16 @@ export function ResultsPanelView({
           <article className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-light-outline-variant bg-light-surface-container-lowest p-4">
             <header className="flex items-center justify-between gap-1">
               <h2 className="text-[12px] font-semibold text-light-on-surface-variant">
-                Indivíduos únicos
+                Na tela ao final
               </h2>
-              <Fingerprint className="h-[18px] w-[18px] text-light-tertiary" />
+              <Eye className="h-[18px] w-[18px] text-light-tertiary" />
             </header>
             <div className="flex flex-col gap-1">
               <p className="font-headline text-[32px] font-extrabold leading-[36px] tabular-nums text-light-on-surface">
-                {uniques}
+                {occupancy}
               </p>
               <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                {matchedCount} reidentificações
+                {formatDuration(session.startedAt, session.endedAt)}
               </span>
             </div>
           </article>
@@ -263,14 +263,16 @@ export function ResultsPanelView({
                 {uncertain} {uncertain === 1 ? 'caso' : 'casos'}
               </span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-light-on-surface-variant">
-                Suspensões de estabilização
-              </span>
-              <span className="font-mono text-[13px] font-semibold tabular-nums text-light-on-surface">
-                {suspendedCount}
-              </span>
-            </div>
+            {suspendedCount > 0 ? (
+              <div className="flex items-center justify-between">
+                <span className="text-light-on-surface-variant">
+                  Suspensões de estabilização
+                </span>
+                <span className="font-mono text-[13px] font-semibold tabular-nums text-light-on-surface">
+                  {suspendedCount}
+                </span>
+              </div>
+            ) : null}
           </div>
         </section>
 

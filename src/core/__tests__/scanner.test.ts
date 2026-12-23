@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LineCrossingTracker } from '../lineTracker';
 import { MotionStabilizer } from '../motionStabilizer';
+import { UniqueCattleTracker } from '../uniqueTracker';
 import { parseYoloOutput, computeIoU } from '../yoloPostprocess';
 import {
   createDefaultLineConfig,
@@ -174,6 +175,87 @@ describe('LineCrossingTracker — Especificação Linha Virtual', () => {
     expect(duringFail.newEvents).toHaveLength(0);
     expect(duringFail.indicators.totalCrossings).toBe(0);
     expect(duringFail.indicators.occupancy).toBe(1);
+  });
+});
+
+describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => {
+  const makeSignature = (seed: number): Float32Array => {
+    const arr = new Float32Array(36);
+    for (let i = 0; i < 36; i++) {
+      arr[i] = i % 6 === seed % 6 ? 0.9 : 0.05;
+    }
+    return arr;
+  };
+
+  const makeDet = (
+    cx: number,
+    cy: number,
+    score: number,
+    seed: number,
+    category: Detection['category'] = 'vaca'
+  ): Detection => ({
+    bbox: {
+      x1: cx - 0.08,
+      y1: cy - 0.08,
+      x2: cx + 0.08,
+      y2: cy + 0.08,
+    },
+    category,
+    rawLabel: category,
+    score,
+    classIndex: category === 'bezerro' ? 0 : category === 'vaca' ? 1 : 2,
+    appearance: makeSignature(seed),
+  });
+
+  it('conta indivíduos únicos sem linha virtual e mantém o mesmo ID em movimento e baixa confiança (ByteTrack)', () => {
+    const tracker = new UniqueCattleTracker();
+    tracker.reset('sess_uniq_1');
+
+    // Frame 1 com confiança média (aguarda 2º frame para confirmar)
+    const r1 = tracker.update([makeDet(0.25, 0.4, 0.6, 1, 'boi')], 1000);
+    expect(r1.indicators.uniqueConfirmed).toBe(0);
+    expect(r1.indicators.occupancy).toBe(1);
+
+    // Frame 2 confirma o indivíduo único (+1)
+    const r2 = tracker.update([makeDet(0.32, 0.43, 0.65, 1, 'boi')], 1200);
+    expect(r2.indicators.uniqueConfirmed).toBe(1);
+    expect(r2.indicators.byCategory.boi).toBe(1);
+    expect(r2.tracks[0]?.animalId).toBe('BOV-001');
+
+    // Frame 3: queda momentânea de score (tremor/oclusão) recuperada pelo estágio 2 ByteTrack sem duplicar
+    const r3 = tracker.update([makeDet(0.38, 0.46, 0.31, 1, 'boi')], 1400);
+    expect(r3.indicators.uniqueConfirmed).toBe(1);
+    expect(r3.tracks[0]?.animalId).toBe('BOV-001');
+  });
+
+  it('reidentifica animal que saiu de cena e voltou sem somar duplicado, mas distingue dois animais simultâneos', () => {
+    const tracker = new UniqueCattleTracker();
+    tracker.reset('sess_uniq_2');
+
+    // Dois animais muito parecidos simultâneos em cena -> ambos contam como únicos distintos
+    const simultaneous = tracker.update(
+      [
+        makeDet(0.2, 0.5, 0.88, 2, 'vaca'),
+        makeDet(0.75, 0.5, 0.86, 2, 'vaca'),
+      ],
+      1000
+    );
+    expect(simultaneous.indicators.uniqueConfirmed).toBe(2);
+    expect(simultaneous.indicators.occupancy).toBe(2);
+
+    // Simula saída de cena por >22 frames (tracks expiram)
+    for (let i = 1; i <= 25; i++) {
+      tracker.update([], 1000 + i * 200);
+    }
+
+    // Reaparece um dos animais com a mesma assinatura -> Re-ID (MATCHED), não soma +1
+    const returned = tracker.update(
+      [makeDet(0.5, 0.5, 0.89, 2, 'vaca')],
+      7000
+    );
+    expect(returned.indicators.uniqueConfirmed).toBe(2);
+    expect(returned.reidMatches).toBe(1);
+    expect(returned.tracks[0]?.identityStatus).toBe('MATCHED');
   });
 });
 

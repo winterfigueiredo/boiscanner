@@ -94,8 +94,26 @@ export function drawGateOverlay(
     }
   }
   ctx.restore();
+  drawTrackedBoxes(ctx, width, height, tracks);
+}
 
-  // 2. Bounding Boxes discretas no estilo exato do Stitch:
+export function drawUniqueOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  tracks: readonly TrackedAnimal[]
+): void {
+  ctx.clearRect(0, 0, width, height);
+  drawTrackedBoxes(ctx, width, height, tracks);
+}
+
+function drawTrackedBoxes(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  tracks: readonly TrackedAnimal[]
+): void {
+  // Bounding Boxes discretas no estilo exato do Stitch:
   //    - Confirmado/Novo: Tech Green (#20C997) -> "#B-042 · 98%"
   //    - Re-ID (MATCHED): Signal Blue (#2386C8) -> "#B-019 · Re-ID"
   //    - Incerto (UNCERTAIN ou score < 0.65): Warning (#D97706) tracejado -> "#B-047? · 61% Incerta"

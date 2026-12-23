@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   Camera,
   Film,
+  Fingerprint,
   ImagePlus,
   Loader2,
   Minus,
   MoreVertical,
-  PauseCircle,
+  Pause,
+  Play,
   Plus,
-  SeparatorVertical,
-  ShieldCheck,
-  SlidersHorizontal,
+  RotateCcw,
   Sparkles,
   Square,
   VideoOff,
@@ -24,49 +23,31 @@ import {
   MAX_VIDEO_FILE_BYTES,
   createEmptyIndicators,
   sumCounts,
-  type CameraMotionMode,
   type CategoryCounts,
   type CattleCategory,
   type CountSession,
-  type CountingLineConfig,
   type DatasetSample,
   type FlowIndicators,
   type MediaSourceType,
   type ModelMetadata,
   type PasturePin,
   type ScannerMode,
-  type StabilizationFrameResult,
 } from '../types/scanner';
-import { LineCrossingTracker } from '../core/lineTracker';
-import { MotionStabilizer } from '../core/motionStabilizer';
+import { UniqueCattleTracker } from '../core/uniqueTracker';
 import type { YoloOnnxEngine } from '../core/onnxEngine';
-import { drawGateOverlay, drawPastureOverlay } from '../core/canvasOverlay';
+import { drawPastureOverlay, drawUniqueOverlay } from '../core/canvasOverlay';
 import { useWakeLock } from '../hooks/useWakeLock';
 
 interface SmartCameraViewProps {
   initialMode: ScannerMode;
   lotName: string;
-  lineConfig: CountingLineConfig;
-  onChangeLineConfig: (next: CountingLineConfig) => void;
   engine: YoloOnnxEngine;
   modelMeta: ModelMetadata;
   isLoadingModel: boolean;
   onBackToDashboard: () => void;
-  onOpenLineConfig: () => void;
   onFinishSession: (session: CountSession) => Promise<void>;
   onDatasetCaptured: (sample: DatasetSample) => Promise<void>;
 }
-
-const INITIAL_STABILIZATION: StabilizationFrameResult = {
-  status: 'GOOD',
-  qualityScore: 0.96,
-  reason: 'Estabilização confiável',
-  flowAllowed: true,
-  deltaX: 0,
-  deltaY: 0,
-  inliers: 16,
-  consecutiveGoodFrames: 5,
-};
 
 function countPins(pins: readonly PasturePin[]): CategoryCounts {
   let bezerro = 0;
@@ -83,32 +64,25 @@ function countPins(pins: readonly PasturePin[]): CategoryCounts {
 export function SmartCameraView({
   initialMode,
   lotName,
-  lineConfig,
-  onChangeLineConfig,
   engine,
   modelMeta,
   isLoadingModel,
   onBackToDashboard,
-  onOpenLineConfig,
   onFinishSession,
   onDatasetCaptured,
 }: SmartCameraViewProps) {
   const sessionIdRef = useRef<string>(`sess_${Date.now()}`);
   const [mode, setMode] = useState<ScannerMode>(initialMode);
   const [source, setSource] = useState<MediaSourceType>('camera');
-  const [cameraMotion, setCameraMotion] = useState<CameraMotionMode>('moving');
   const [isRunning, setIsRunning] = useState(false);
   const [isInitializingCamera, setIsInitializingCamera] = useState(true);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
-  const [isDraggingLine, setIsDraggingLine] = useState(false);
   const [indicators, setIndicators] = useState<FlowIndicators>(
     createEmptyIndicators
   );
-  const [stabilization, setStabilization] = useState<StabilizationFrameResult>(
-    INITIAL_STABILIZATION
-  );
+  const [reidMatches, setReidMatches] = useState(0);
   const [avgConfidence, setAvgConfidence] = useState(96);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -123,20 +97,13 @@ export function SmartCameraView({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const videoObjectUrlRef = useRef<string | null>(null);
-  const trackerRef = useRef<LineCrossingTracker>(new LineCrossingTracker());
-  const stabilizerRef = useRef<MotionStabilizer>(new MotionStabilizer());
+  const trackerRef = useRef<UniqueCattleTracker>(new UniqueCattleTracker());
   const sessionStartRef = useRef<number>(Date.now());
   const isInferringRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
 
-  const lineConfigRef = useRef(lineConfig);
-  lineConfigRef.current = lineConfig;
   const sourceRef = useRef(source);
   sourceRef.current = source;
-  const cameraMotionRef = useRef(cameraMotion);
-  cameraMotionRef.current = cameraMotion;
-  const isDraggingRef = useRef(isDraggingLine);
-  isDraggingRef.current = isDraggingLine;
 
   useWakeLock(isRunning && mode === 'porteira');
 
@@ -200,9 +167,10 @@ export function SmartCameraView({
     }
   }, [stopCameraStream]);
 
-  // Inicia câmera automaticamente ao entrar na tela
+  // Inicia câmera automaticamente ao entrar na tela (zero espera de estabilização)
   useEffect(() => {
     let mounted = true;
+    trackerRef.current.reset(sessionIdRef.current);
     void startCamera().then((ok) => {
       if (mounted && ok && initialMode === 'porteira') {
         sessionStartRef.current = Date.now();
@@ -219,7 +187,7 @@ export function SmartCameraView({
     };
   }, [startCamera, stopCameraStream, initialMode]);
 
-  // Desenha overlay quando pausado (ex: câmera abrindo ou ajuste da linha)
+  // Overlay quando pausado (mostra última detecção sem linha bloqueando)
   useEffect(() => {
     if (mode !== 'porteira' || isRunning) return;
     const canvas = canvasRef.current;
@@ -240,16 +208,8 @@ export function SmartCameraView({
       return;
     }
 
-    drawGateOverlay(
-      ctx,
-      w,
-      h,
-      trackerRef.current.getActiveTracks(),
-      lineConfig,
-      stabilization,
-      isDraggingLine
-    );
-  }, [mode, isRunning, lineConfig, stabilization, isDraggingLine, cameraError]);
+    drawUniqueOverlay(ctx, w, h, trackerRef.current.getActiveTracks());
+  }, [mode, isRunning, cameraError]);
 
   // Overlay modo A Pasto
   useEffect(() => {
@@ -271,11 +231,13 @@ export function SmartCameraView({
     setIndicators((prev) => ({
       ...prev,
       occupancy: pinCounts.total,
+      uniqueConfirmed: pinCounts.total,
+      entries: pinCounts.total,
       byCategory: pinCounts,
     }));
   }, [mode, pasturePins, pastureImageUrl]);
 
-  // Loop em tempo real: YOLO11n ONNX + RANSAC + LineCrossingTracker
+  // Loop em tempo real: YOLO11n ONNX + ByteTrack + Re-ID (zero estabilização visual)
   useEffect(() => {
     if (!isRunning || mode !== 'porteira') {
       if (rafIdRef.current !== null) {
@@ -316,37 +278,20 @@ export function SmartCameraView({
 
       isInferringRef.current = true;
       void engine
-        .detect(mediaEl, 0.35, 'porteira')
+        .detect(mediaEl, 0.28, 'porteira')
         .then((res) => {
           if (cancelled) return;
-          const stab = stabilizerRef.current.analyzeFrame(
-            mediaEl,
-            res.detections.map((d) => d.bbox),
-            cameraMotionRef.current
-          );
-          const trackRes = trackerRef.current.update(
-            res.detections,
-            lineConfigRef.current,
-            stab
-          );
+          const trackRes = trackerRef.current.update(res.detections);
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
-            drawGateOverlay(
-              ctx,
-              w,
-              h,
-              trackRes.tracks,
-              lineConfigRef.current,
-              stab,
-              isDraggingRef.current
-            );
+            drawUniqueOverlay(ctx, w, h, trackRes.tracks);
           }
 
           const now = performance.now();
-          if (trackRes.newEvents.length > 0 || now - lastUiSync >= 320) {
+          if (trackRes.newEvents.length > 0 || now - lastUiSync >= 260) {
             setIndicators(trackRes.indicators);
-            setStabilization(stab);
+            setReidMatches(trackRes.reidMatches);
             if (res.detections.length > 0) {
               const meanScore =
                 res.detections.reduce((a, d) => a + d.score, 0) /
@@ -374,66 +319,59 @@ export function SmartCameraView({
     };
   }, [isRunning, mode, engine]);
 
-  const updateLineFromPointer = (clientX: number, clientY: number) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    setShowToolsMenu(false);
+    if (mode !== 'pasto') return;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const nx = (clientX - rect.left) / rect.width;
-    const ny = (clientY - rect.top) / rect.height;
-    const raw = lineConfigRef.current.orientation === 'HORIZONTAL' ? ny : nx;
-    const clamped = Math.max(0.18, Math.min(0.76, raw));
-    onChangeLineConfig({
-      ...lineConfigRef.current,
-      position: Number(clamped.toFixed(3)),
-      updated_at: Date.now(),
-    });
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    setShowToolsMenu(false);
-    if (mode === 'pasto') {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = (e.clientX - rect.left) / rect.width;
-      const y = (e.clientY - rect.top) / rect.height;
-      const hitIdx = pasturePins.findIndex(
-        (p) => Math.hypot(p.x - x, p.y - y) < 0.05
-      );
-      if (hitIdx >= 0) {
-        setPasturePins((prev) => prev.filter((_, idx) => idx !== hitIdx));
-      } else {
-        setPasturePins((prev) => [
-          ...prev,
-          {
-            id: `manual_${Date.now()}`,
-            x,
-            y,
-            category: activeBrush,
-            source: 'manual',
-            score: 1,
-          },
-        ]);
-      }
-      return;
-    }
-
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingLine(true);
-    updateLineFromPointer(e.clientX, e.clientY);
-  };
-
-  const handleToggleOrientation = () => {
-    const nextOrientation =
-      lineConfig.orientation === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL';
-    onChangeLineConfig({
-      ...lineConfig,
-      orientation: nextOrientation,
-      updated_at: Date.now(),
-    });
-    showToast(
-      nextOrientation === 'HORIZONTAL' ? 'Linha Horizontal' : 'Linha Vertical'
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    const hitIdx = pasturePins.findIndex(
+      (p) => Math.hypot(p.x - x, p.y - y) < 0.05
     );
+    if (hitIdx >= 0) {
+      setPasturePins((prev) => prev.filter((_, idx) => idx !== hitIdx));
+    } else {
+      setPasturePins((prev) => [
+        ...prev,
+        {
+          id: `manual_${Date.now()}`,
+          x,
+          y,
+          category: activeBrush,
+          source: 'manual',
+          score: 1,
+        },
+      ]);
+    }
+  };
+
+  const handleResetCount = () => {
+    sessionIdRef.current = `sess_${Date.now()}`;
+    trackerRef.current.reset(sessionIdRef.current);
+    engine.resetSimulation();
+    setIndicators(createEmptyIndicators());
+    setReidMatches(0);
+    sessionStartRef.current = Date.now();
+    showToast('Contagem zerada');
+  };
+
+  const handleTogglePause = () => {
+    if (isRunning) {
+      setIsRunning(false);
+      if (source === 'video' && videoRef.current) {
+        videoRef.current.pause();
+      }
+      showToast('Contagem pausada');
+    } else {
+      if (source === 'video' && videoRef.current) {
+        void videoRef.current.play();
+      }
+      setIsRunning(true);
+      showToast('Contagem retomada');
+    }
   };
 
   const handleVideoSelected = async (
@@ -465,11 +403,11 @@ export function SmartCameraView({
 
     sessionIdRef.current = `sess_${Date.now()}`;
     trackerRef.current.reset(sessionIdRef.current);
-    stabilizerRef.current.reset(sessionIdRef.current);
     setIndicators(createEmptyIndicators());
+    setReidMatches(0);
     sessionStartRef.current = Date.now();
     setIsRunning(true);
-    showToast(`Vídeo carregado`);
+    showToast('Vídeo carregado');
   };
 
   const runPastureDetection = async (
@@ -587,6 +525,10 @@ export function SmartCameraView({
     setCameraError(null);
     setIsInitializingCamera(false);
     setSource('demo');
+    sessionIdRef.current = `sess_${Date.now()}`;
+    trackerRef.current.reset(sessionIdRef.current);
+    setIndicators(createEmptyIndicators());
+    setReidMatches(0);
     engine.resetSimulation();
     if (mode === 'porteira') {
       setIsRunning(true);
@@ -616,10 +558,8 @@ export function SmartCameraView({
         ...indicators,
         byCategory: { ...indicators.byCategory },
       },
-      countingLineConfig: mode === 'porteira' ? { ...lineConfig } : undefined,
       events: mode === 'porteira' ? trackerRef.current.getEvents() : [],
-      stabilizationHistory:
-        mode === 'porteira' ? stabilizerRef.current.getHistory() : [],
+      stabilizationHistory: [],
       modelName: modelMeta.name,
       snapshotDataUrl: pastureImageUrl ?? undefined,
     };
@@ -629,7 +569,7 @@ export function SmartCameraView({
 
   return (
     <div className="relative mx-auto flex min-h-[100dvh] max-w-[430px] flex-col justify-between overflow-hidden bg-dark-background text-dark-on-surface">
-      {/* 1. Live Camera Feed Background (100% tela cheia como no Stitch) */}
+      {/* 1. Live Camera Feed Background */}
       <div className="absolute inset-0 z-0">
         {mode === 'pasto' && pastureImageUrl ? (
           <img
@@ -653,39 +593,20 @@ export function SmartCameraView({
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(32,201,151,0.14),_#0E1412_75%)]" />
         ) : null}
 
-        {/* Subtle Edge Scrims exatos do Stitch */}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-dark-background/85 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-dark-background/95 via-dark-background/70 to-transparent" />
       </div>
 
-      {/* 2. AI Bounding Boxes & Virtual Line Overlay */}
+      {/* 2. AI Bounding Boxes & Re-ID Overlay */}
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
-        onPointerMove={(e) => {
-          if (mode === 'porteira' && isDraggingLine) {
-            updateLineFromPointer(e.clientX, e.clientY);
-          }
-        }}
-        onPointerUp={(e) => {
-          if (isDraggingLine) {
-            setIsDraggingLine(false);
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-              e.currentTarget.releasePointerCapture(e.pointerId);
-            }
-          }
-        }}
-        onPointerCancel={() => setIsDraggingLine(false)}
         className={`absolute inset-0 z-10 h-full w-full touch-none ${
-          mode === 'pasto'
-            ? 'cursor-crosshair'
-            : lineConfig.orientation === 'HORIZONTAL'
-              ? 'cursor-ns-resize'
-              : 'cursor-ew-resize'
+          mode === 'pasto' ? 'cursor-crosshair' : ''
         }`}
       />
 
-      {/* 3. Top Compact Telemetry HUD — EXATAMENTE 1 linha limpa igual ao Stitch */}
+      {/* 3. Top Compact Telemetry HUD */}
       <header className="relative z-20 flex flex-col gap-2 px-4 pt-3">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -708,35 +629,10 @@ export function SmartCameraView({
               </span>
             </span>
 
-            <button
-              type="button"
-              onClick={() => {
-                setCameraMotion((m) => (m === 'moving' ? 'fixed' : 'moving'));
-                showToast(
-                  cameraMotion === 'moving'
-                    ? 'Câmera Fixa (suporte)'
-                    : 'Câmera Móvel (RANSAC ativo)'
-                );
-              }}
-              className={`inline-flex min-h-[32px] items-center gap-1 rounded-full border px-3 py-1 text-[12px] font-semibold ${
-                stabilization.flowAllowed
-                  ? 'border-tech-green bg-dark-primary-container text-dark-on-primary-container'
-                  : 'border-warning bg-warning-container text-on-warning-container'
-              }`}
-            >
-              {stabilization.flowAllowed ? (
-                <ShieldCheck className="h-[15px] w-[15px]" />
-              ) : (
-                <Activity className="h-[15px] w-[15px]" />
-              )}
-              <span>
-                {!stabilization.flowAllowed
-                  ? 'Instável'
-                  : cameraMotion === 'fixed'
-                    ? 'Fixa'
-                    : 'Estabilizada'}
-              </span>
-            </button>
+            <span className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-tech-green bg-dark-primary-container px-3 py-1 text-[12px] font-semibold text-dark-on-primary-container">
+              <Fingerprint className="h-[15px] w-[15px]" />
+              <span>Re-ID Ativo</span>
+            </span>
 
             <button
               type="button"
@@ -749,7 +645,7 @@ export function SmartCameraView({
           </div>
         </div>
 
-        {/* Menu recolhível discreto (Vídeo, Foto, Demo, +Dataset) — zero poluição visual! */}
+        {/* Menu recolhível discreto */}
         {showToolsMenu ? (
           <div className="ml-auto flex w-52 flex-col gap-1 rounded-[14px] border border-dark-outline-variant bg-dark-surface/95 p-1.5 shadow-xl">
             <label className="flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[10px] px-3 text-[13px] font-semibold text-dark-on-surface hover:bg-dark-surface-container">
@@ -793,24 +689,9 @@ export function SmartCameraView({
             </button>
           </div>
         ) : null}
-
-        {/* Dynamic Alert Banner (Spec 5.1 + Stitch Warning Container) */}
-        {mode === 'porteira' && isRunning && !stabilization.flowAllowed ? (
-          <div className="flex items-start gap-2 rounded-[12px] border border-warning bg-warning-container p-3 text-on-warning-container">
-            <PauseCircle className="mt-0.5 h-5 w-5 shrink-0" />
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[14px] font-semibold leading-tight">
-                Estabilização falhou · Fluxo suspenso
-              </span>
-              <span className="text-[12px] font-semibold leading-snug">
-                {stabilization.reason}. A ocupação atual continua ativa.
-              </span>
-            </div>
-          </div>
-        ) : null}
       </header>
 
-      {/* 4. Center Fallback Overlay — somente em Loading ou Câmera Indisponível (igual ao Stitch) */}
+      {/* 4. Center Fallback Overlay */}
       {isInitializingCamera ? (
         <div className="relative z-20 mx-4 flex flex-col items-center gap-3 rounded-[16px] border border-dark-outline-variant bg-dark-surface/95 p-6 text-center">
           <Loader2 className="h-10 w-10 animate-spin text-tech-green" />
@@ -819,7 +700,7 @@ export function SmartCameraView({
               Inicializando visão computacional
             </h2>
             <p className="text-[14px] text-dark-on-surface-variant">
-              Abrindo câmera traseira e calibrando detecção em tempo real...
+              Abrindo câmera traseira para contagem direta de indivíduos únicos...
             </p>
           </div>
         </div>
@@ -879,13 +760,22 @@ export function SmartCameraView({
         </div>
       ) : null}
 
-      {/* 5. Bottom One-Handed HUD & Thumb Controls — EXATAMENTE igual ao Stitch */}
+      {/* 5. Bottom One-Handed HUD & Thumb Controls */}
       <footer className="relative z-20 flex flex-col gap-3 px-4 pb-4">
-        {/* Live Occupancy & Bidirectional Flow Strip */}
+        {/* Live Unique Individuals Telemetry Strip */}
         <div className="grid grid-cols-4 gap-1 rounded-[16px] border border-dark-outline-variant bg-dark-surface/90 p-3">
           <div className="flex flex-col items-center border-r border-dark-outline-variant pr-1">
             <span className="text-[12px] font-semibold leading-[14px] text-dark-on-surface-variant">
-              Ocupação
+              Únicos
+            </span>
+            <span className="mt-0.5 font-headline text-[24px] font-bold leading-[28px] tabular-nums text-tech-green">
+              {indicators.uniqueConfirmed}
+            </span>
+          </div>
+
+          <div className="flex flex-col items-center">
+            <span className="text-[12px] font-semibold leading-[14px] text-dark-on-surface-variant">
+              Na tela
             </span>
             <span className="mt-0.5 font-headline text-[22px] font-bold leading-[28px] tabular-nums text-dark-on-surface">
               {indicators.occupancy}
@@ -894,36 +784,19 @@ export function SmartCameraView({
 
           <div className="flex flex-col items-center">
             <span className="text-[12px] font-semibold leading-[14px] text-dark-on-surface-variant">
-              Entradas
+              Re-ID
             </span>
-            <span
-              className={`mt-0.5 font-headline text-[22px] font-bold leading-[28px] tabular-nums text-tech-green ${
-                !stabilization.flowAllowed ? 'opacity-40' : ''
-              }`}
-            >
-              +{indicators.entries}
-            </span>
-          </div>
-
-          <div className="flex flex-col items-center">
-            <span className="text-[12px] font-semibold leading-[14px] text-dark-on-surface-variant">
-              Saídas
-            </span>
-            <span
-              className={`mt-0.5 font-headline text-[22px] font-bold leading-[28px] tabular-nums text-dark-tertiary ${
-                !stabilization.flowAllowed ? 'opacity-40' : ''
-              }`}
-            >
-              -{indicators.exits}
+            <span className="mt-0.5 font-headline text-[22px] font-bold leading-[28px] tabular-nums text-dark-tertiary">
+              {reidMatches}
             </span>
           </div>
 
           <div className="flex flex-col items-center border-l border-dark-outline-variant pl-1">
             <span className="text-[12px] font-semibold leading-[14px] text-dark-on-surface-variant">
-              Únicos
+              Incertos
             </span>
             <span className="mt-0.5 font-headline text-[22px] font-bold leading-[28px] tabular-nums text-dark-on-surface">
-              {indicators.uniqueConfirmed}
+              {indicators.uncertainCount}
             </span>
           </div>
         </div>
@@ -998,36 +871,32 @@ export function SmartCameraView({
           </div>
         ) : null}
 
-        {/* One-Handed Thumb Action Row — EXATAMENTE igual ao Stitch */}
+        {/* One-Handed Thumb Action Row */}
         {mode === 'porteira' ? (
           <div className="grid grid-cols-4 items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setIsRunning(false);
-                stopCameraStream();
-                onOpenLineConfig();
-              }}
+              onClick={handleResetCount}
               className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-[12px] border border-dark-outline-variant bg-dark-surface-container text-dark-on-surface"
             >
-              <SlidersHorizontal className="h-5 w-5" />
+              <RotateCcw className="h-5 w-5" />
               <span className="text-[12px] font-semibold leading-[14px]">
-                Linha
+                Zerar
               </span>
             </button>
 
             <button
               type="button"
-              onClick={handleToggleOrientation}
+              onClick={handleTogglePause}
               className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-[12px] border border-dark-outline-variant bg-dark-surface-container text-dark-on-surface"
             >
-              {lineConfig.orientation === 'HORIZONTAL' ? (
-                <Minus className="h-5 w-5" />
+              {isRunning ? (
+                <Pause className="h-5 w-5" />
               ) : (
-                <SeparatorVertical className="h-5 w-5" />
+                <Play className="h-5 w-5 text-tech-green" />
               )}
               <span className="text-[12px] font-semibold leading-[14px]">
-                H / V
+                {isRunning ? 'Pausar' : 'Retomar'}
               </span>
             </button>
 

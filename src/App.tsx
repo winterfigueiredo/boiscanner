@@ -35,7 +35,6 @@ export function App() {
   const engine = engineRef.current;
 
   const [screen, setScreen] = useState<AppScreen>('dashboard');
-  const [returnScreen, setReturnScreen] = useState<AppScreen>('dashboard');
   const [cameraMode, setCameraMode] = useState<ScannerMode>('porteira');
   const [lotName, setLotName] = useState('Curral Norte · Porteira A');
   const [lineConfig, setLineConfig] = useState<CountingLineConfig>(() =>
@@ -167,16 +166,10 @@ export function App() {
       <SmartCameraView
         initialMode={cameraMode}
         lotName={lotName}
-        lineConfig={lineConfig}
-        onChangeLineConfig={setLineConfig}
         engine={engine}
         modelMeta={modelMeta}
         isLoadingModel={isLoadingModel}
         onBackToDashboard={() => setScreen('dashboard')}
-        onOpenLineConfig={() => {
-          setReturnScreen('camera');
-          setScreen('virtual-line');
-        }}
         onFinishSession={handleFinishSession}
         onDatasetCaptured={handleDatasetCaptured}
       />
@@ -188,7 +181,7 @@ export function App() {
       <VirtualLineConfigView
         lineConfig={lineConfig}
         onChangeLineConfig={setLineConfig}
-        onBack={() => setScreen(returnScreen)}
+        onBack={() => setScreen('dashboard')}
         onApplyToCamera={() => {
           setCameraMode('porteira');
           setScreen('camera');
@@ -243,7 +236,6 @@ export function App() {
     <DashboardView
       lotName={lotName}
       onChangeLotName={setLotName}
-      lineConfig={lineConfig}
       modelMeta={modelMeta}
       isLoadingModel={isLoadingModel}
       modelError={modelError}
@@ -251,10 +243,6 @@ export function App() {
       onStartCamera={(initialMode) => {
         setCameraMode(initialMode);
         setScreen('camera');
-      }}
-      onOpenLineConfig={() => {
-        setReturnScreen('dashboard');
-        setScreen('virtual-line');
       }}
       onOpenSessionResult={(session) => {
         setSelectedSession(session);

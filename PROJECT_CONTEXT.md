@@ -13,9 +13,9 @@ O usuário acessa o site via 5G em 1 clique, abre a câmera traseira (ou um víd
   3. **Entrada por Vídeo/Foto:** permite validar precisão (meta: erro ≤ 1 animal a cada 50) usando gravações locais no mesmo motor.
   4. **Coleta de Dataset integrada:** captura de frames em 1 toque para acelerar o treino do modelo customizado `bezerro`/`vaca`/`boi`.
 - **Engine de IA no navegador:** `onnxruntime-web` (WebGPU com fallback automático para WASM SIMD) rodando modelos **YOLOv8n / YOLO11n** exportados em formato ONNX (`[1, 3, 640, 640]`). Modelo real `yolo11n` já embutido em `public/models/boiscanner.onnx` (`5.35 MB`) para detecção imediata de bovinos, substituível em 1 clique por `best.onnx` 3-classes (`bezerro`, `vaca`, `boi`).
-- **Linha virtual e estabilização ([especificacao_linha_virtual_contagem.md](file:///c:/InspecttoDev/boiscanner/especificacao_linha_virtual_contagem.md)):**
-  - Seletor **Horizontal / Vertical** + arraste direto sobre o preview por toque/mouse + inversão de rótulos **Entrada ↔ Saída**.
-  - Estabilização de movimento global por blocos + consenso **RANSAC 2D** ([motionStabilizer.ts](file:///c:/InspecttoDev/boiscanner/src/core/motionStabilizer.ts)) com suspensão segura do fluxo em baixa qualidade e manutenção independente de **Ocupação**, **Entradas**, **Saídas** e **Indivíduos Únicos** (`MATCHED` / `NEW` / `UNCERTAIN`).
+- **Contagem por Indivíduos Únicos (padrão na câmera ao vivo — sem estabilização visual):**
+  - Motor **ByteTrack 2-estágios + predição de velocidade + Re-ID espacial 36-dim** ([uniqueTracker.ts](file:///c:/InspecttoDev/boiscanner/src/core/uniqueTracker.ts)) conta cada bovino único confirmado em cena (`NEW` / `MATCHED` / `UNCERTAIN`) diretamente na câmera em movimento, sem espera de estabilização RANSAC nem dependência de linha virtual.
+  - Módulos legados de linha virtual ([lineTracker.ts](file:///c:/InspecttoDev/boiscanner/src/core/lineTracker.ts)) e estabilização ([motionStabilizer.ts](file:///c:/InspecttoDev/boiscanner/src/core/motionStabilizer.ts)) seguem preservados no repositório.
 - **Categorias alvo:** `bezerro`, `vaca`, `boi` (e fallback `gado` quando usado modelo COCO pré-treinado `cow` antes do treino próprio).
 - **Armazenamento e privacidade:** 100% local no aparelho (`IndexedDB` para histórico de sessões/modelos customizados). Nenhum vídeo ou imagem é enviado para servidor externo.
 

@@ -1,2 +1,4 @@
 Esse projeto é um scanner contador de animais. Vai funcionar em dois modos, "a pasto" onde a camera do celular identifica e conta os animais no pasto, e porteira, onde a camera fica fixa.
 como arquitetura, pensei em usar javascript com machine learning no próprio navegador para identificar e contar.O caso de uso inclui o acesso ao site via 5g, a abertura da camera e a identificação e contagem dos animais. O arquivo anexado descreve o que já pensei em termos de arquitetura, mas proponha algo mais rápido e funcional
+
+editar/salvar nome ou identificação do animal, marca (salvar por categoria), data de compra, afiliação (com o bezerro)

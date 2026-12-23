@@ -1,31 +1,23 @@
 import {
-  ArrowUpDown,
   Camera,
   ChevronRight,
-  Eye,
+  Fingerprint,
   Focus,
-  Minus,
   ShieldCheck,
-  SlidersHorizontal,
   Video,
+  Zap,
 } from 'lucide-react';
-import type {
-  CountSession,
-  CountingLineConfig,
-  ModelMetadata,
-} from '../types/scanner';
+import type { CountSession, ModelMetadata } from '../types/scanner';
 import { BottomNav, type AppScreen } from './BottomNav';
 
 interface DashboardViewProps {
   lotName: string;
   onChangeLotName: (value: string) => void;
-  lineConfig: CountingLineConfig;
   modelMeta: ModelMetadata;
   isLoadingModel: boolean;
   modelError: string | null;
   sessions: readonly CountSession[];
   onStartCamera: (initialMode: 'porteira' | 'pasto') => void;
-  onOpenLineConfig: () => void;
   onOpenSessionResult: (session: CountSession) => void;
   onNavigate: (screen: AppScreen) => void;
 }
@@ -54,18 +46,19 @@ function formatDuration(start: number, end: number): string {
 export function DashboardView({
   lotName,
   onChangeLotName,
-  lineConfig,
   modelMeta,
   isLoadingModel,
   modelError,
   sessions,
   onStartCamera,
-  onOpenLineConfig,
   onOpenSessionResult,
   onNavigate,
 }: DashboardViewProps) {
   const latestSession = sessions[0];
-  const currentOccupancy = latestSession?.indicators?.occupancy ?? 0;
+  const latestUniques =
+    latestSession?.indicators?.uniqueConfirmed ??
+    latestSession?.counts.total ??
+    0;
   const avgReliability = getAverageReliability(sessions);
 
   return (
@@ -144,30 +137,17 @@ export function DashboardView({
                   className="w-full rounded-[10px] border border-transparent bg-transparent p-0 font-headline text-[21px] font-bold leading-[26px] tracking-[-0.15px] text-light-on-surface outline-none focus:border-light-outline-variant focus:bg-light-surface-container-low focus:px-2"
                 />
               </div>
-
-              <button
-                type="button"
-                onClick={onOpenLineConfig}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-light-outline-variant bg-light-surface-container-low px-3 text-[12px] font-semibold text-light-on-surface transition-colors hover:bg-light-surface-container"
-              >
-                <SlidersHorizontal className="h-[17px] w-[17px]" />
-                <span>Linha</span>
-              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-light-on-surface-variant">
               <span className="inline-flex items-center gap-1">
-                <Minus className="h-4 w-4 text-light-secondary" />
-                <span>
-                  {lineConfig.orientation === 'HORIZONTAL'
-                    ? 'Linha horizontal'
-                    : 'Linha vertical'}
-                </span>
+                <Fingerprint className="h-4 w-4 text-light-secondary" />
+                <span>Indivíduos únicos · ByteTrack + Re-ID</span>
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
-                <ArrowUpDown className="h-3.5 w-3.5 text-light-tertiary" />
-                <span>Bidirecional + Re-ID</span>
+                <Zap className="h-3.5 w-3.5 text-light-tertiary" />
+                <span>Sem estabilização</span>
               </span>
             </div>
 
@@ -210,16 +190,16 @@ export function DashboardView({
               <article className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-light-outline-variant bg-light-surface-container-lowest p-4">
                 <header className="flex items-center justify-between gap-1">
                   <h3 className="text-[12px] font-semibold text-light-on-surface-variant">
-                    Ocupação atual
+                    Última contagem
                   </h3>
-                  <Eye className="h-[18px] w-[18px] text-light-secondary" />
+                  <Fingerprint className="h-[18px] w-[18px] text-light-secondary" />
                 </header>
                 <div className="flex flex-col gap-1">
                   <p className="font-headline text-[32px] font-extrabold leading-[36px] tracking-[-0.25px] tabular-nums text-light-on-surface">
-                    {currentOccupancy}
+                    {latestUniques}
                   </p>
                   <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                    independente do fluxo
+                    indivíduos únicos
                   </span>
                 </div>
               </article>
