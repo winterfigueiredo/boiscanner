@@ -1,0 +1,236 @@
+import { describe, expect, it } from 'vitest';
+import { LineCrossingTracker } from '../lineTracker';
+import { MotionStabilizer } from '../motionStabilizer';
+import { parseYoloOutput, computeIoU } from '../yoloPostprocess';
+import {
+  createDefaultLineConfig,
+  type CountingLineConfig,
+  type Detection,
+  type StabilizationFrameResult,
+} from '../../types/scanner';
+import { sanitizeCsvCell, buildSessionCsv } from '../../storage/localDb';
+
+const GOOD_STAB: StabilizationFrameResult = {
+  status: 'GOOD',
+  qualityScore: 0.95,
+  reason: 'Estável',
+  flowAllowed: true,
+  deltaX: 0,
+  deltaY: 0,
+  inliers: 18,
+  consecutiveGoodFrames: 5,
+};
+
+const BAD_STAB: StabilizationFrameResult = {
+  status: 'LOW_QUALITY',
+  qualityScore: 0.2,
+  reason: 'Movimento brusco da câmera',
+  flowAllowed: false,
+  deltaX: 0,
+  deltaY: 0,
+  inliers: 2,
+  consecutiveGoodFrames: 0,
+};
+
+describe('yoloPostprocess', () => {
+  it('calcula IoU corretamente para caixas sobrepostas e disjuntas', () => {
+    const a = { x1: 0, y1: 0, x2: 0.5, y2: 0.5 };
+    const b = { x1: 0, y1: 0, x2: 0.5, y2: 0.5 };
+    const c = { x1: 0.6, y1: 0.6, x2: 0.9, y2: 0.9 };
+    expect(computeIoU(a, b)).toBeCloseTo(1, 5);
+    expect(computeIoU(a, c)).toBe(0);
+  });
+
+  it('decodifica tensor Ultralytics [1, 7, 16] para bezerro, vaca e boi com NMS', () => {
+    const numAnchors = 16;
+    const data = new Float32Array(7 * numAnchors);
+    data[0] = 320;
+    data[1] = 120;
+    data[numAnchors + 0] = 320;
+    data[numAnchors + 1] = 120;
+    data[2 * numAnchors + 0] = 120;
+    data[2 * numAnchors + 1] = 100;
+    data[3 * numAnchors + 0] = 100;
+    data[3 * numAnchors + 1] = 100;
+    data[4 * numAnchors + 0] = 0.91;
+    data[4 * numAnchors + 1] = 0.05;
+    data[5 * numAnchors + 0] = 0.04;
+    data[5 * numAnchors + 1] = 0.1;
+    data[6 * numAnchors + 0] = 0.03;
+    data[6 * numAnchors + 1] = 0.85;
+
+    const dets = parseYoloOutput(data, [1, 7, numAnchors], {
+      confidenceThreshold: 0.4,
+      iouThreshold: 0.45,
+      transform: {
+        inputSize: 640,
+        scale: 1,
+        padX: 0,
+        padY: 0,
+        origWidth: 640,
+        origHeight: 640,
+      },
+    });
+
+    expect(dets).toHaveLength(2);
+    expect(dets[0]?.category).toBe('bezerro');
+    expect(dets[1]?.category).toBe('boi');
+  });
+});
+
+describe('LineCrossingTracker — Especificação Linha Virtual', () => {
+  const makeDetBottom = (
+    cx: number,
+    bottomY: number,
+    category: Detection['category'] = 'vaca',
+    score = 0.9
+  ): Detection => ({
+    bbox: {
+      x1: cx - 0.08,
+      y1: bottomY - 0.16,
+      x2: cx + 0.08,
+      y2: bottomY,
+    },
+    category,
+    rawLabel: category,
+    score,
+    classIndex: category === 'bezerro' ? 0 : category === 'vaca' ? 1 : 2,
+    appearance: new Float32Array([0.8, 0.1, 0.1, 0.7, 0.2, 0.1, 0.5, 0.2, 0.1, 0.2, 0.1, 0.1]),
+  });
+
+  it('exige persistência mínima, conta entrada e permite retorno sem duplicar indivíduo único', () => {
+    const tracker = new LineCrossingTracker();
+    tracker.reset('sess_test');
+    const line: CountingLineConfig = {
+      ...createDefaultLineConfig('sess_test'),
+      orientation: 'HORIZONTAL',
+      position: 0.5,
+      direction_a_label: 'ENTRY',
+      direction_b_label: 'EXIT',
+      hysteresis: 0.03,
+    };
+
+    // Antes da linha
+    tracker.update([makeDetBottom(0.5, 0.35, 'boi')], line, GOOD_STAB, 1000);
+    tracker.update([makeDetBottom(0.5, 0.44, 'boi')], line, GOOD_STAB, 1100);
+    // 1 frame do outro lado (ainda sem persistência mínima = 2)
+    const f1 = tracker.update([makeDetBottom(0.5, 0.58, 'boi')], line, GOOD_STAB, 1200);
+    expect(f1.newEvents).toHaveLength(0);
+    // 2º frame consecutivo confirma ENTRADA (A_TO_B)
+    const f2 = tracker.update([makeDetBottom(0.5, 0.62, 'boi')], line, GOOD_STAB, 1300);
+    expect(f2.newEvents).toHaveLength(1);
+    expect(f2.newEvents[0]?.event_type).toBe('ENTRY');
+    expect(f2.newEvents[0]?.identity_status).toBe('NEW');
+    expect(f2.indicators.entries).toBe(1);
+    expect(f2.indicators.uniqueConfirmed).toBe(1);
+
+    // Retorno do mesmo animal após cooldown -> gera SAÍDA (B_TO_A) mas mantém mesmo indivíduo único
+    tracker.update([makeDetBottom(0.5, 0.42, 'boi')], line, GOOD_STAB, 2100);
+    const back = tracker.update([makeDetBottom(0.5, 0.38, 'boi')], line, GOOD_STAB, 2200);
+    expect(back.newEvents).toHaveLength(1);
+    expect(back.newEvents[0]?.event_type).toBe('EXIT');
+    expect(back.newEvents[0]?.identity_status).toBe('MATCHED');
+    expect(back.indicators.exits).toBe(1);
+    expect(back.indicators.totalCrossings).toBe(2);
+    expect(back.indicators.uniqueConfirmed).toBe(1);
+  });
+
+  it('interpreta corretamente orientação VERTICAL e inversão Entrada/Saída', () => {
+    const tracker = new LineCrossingTracker();
+    const line: CountingLineConfig = {
+      ...createDefaultLineConfig('sess_v'),
+      orientation: 'VERTICAL',
+      position: 0.5,
+      // Invertido: Esq->Dir = EXIT, Dir->Esq = ENTRY
+      direction_a_label: 'EXIT',
+      direction_b_label: 'ENTRY',
+      hysteresis: 0.03,
+    };
+
+    tracker.update([makeDetBottom(0.35, 0.6, 'vaca')], line, GOOD_STAB, 1000);
+    tracker.update([makeDetBottom(0.58, 0.6, 'vaca')], line, GOOD_STAB, 1100);
+    const res = tracker.update([makeDetBottom(0.64, 0.6, 'vaca')], line, GOOD_STAB, 1200);
+    expect(res.newEvents[0]?.direction).toBe('A_TO_B');
+    expect(res.newEvents[0]?.event_type).toBe('EXIT');
+    expect(res.indicators.exits).toBe(1);
+    expect(res.indicators.entries).toBe(0);
+  });
+
+  it('suspende fluxo quando estabilização falha e mantém Ocupação funcionando', () => {
+    const tracker = new LineCrossingTracker();
+    const line = createDefaultLineConfig('sess_stab');
+    line.position = 0.5;
+
+    tracker.update([makeDetBottom(0.5, 0.35, 'bezerro')], line, GOOD_STAB, 1000);
+    // Estabilização falha enquanto animal cruza a linha -> NENHUM evento presumido!
+    tracker.update([makeDetBottom(0.5, 0.58, 'bezerro')], line, BAD_STAB, 1100);
+    const duringFail = tracker.update(
+      [makeDetBottom(0.5, 0.66, 'bezerro')],
+      line,
+      BAD_STAB,
+      1200
+    );
+
+    expect(duringFail.newEvents).toHaveLength(0);
+    expect(duringFail.indicators.totalCrossings).toBe(0);
+    expect(duringFail.indicators.occupancy).toBe(1);
+  });
+});
+
+describe('MotionStabilizer', () => {
+  it('sinaliza UNAVAILABLE quando a cena não possui pontos visuais estáveis', () => {
+    const stab = new MotionStabilizer();
+    stab.reset('sess_flat');
+    const flat1 = new Uint8Array(128 * 96).fill(120);
+    const flat2 = new Uint8Array(128 * 96).fill(120);
+    const res = stab.estimateGrayscaleMotion(flat1, flat2, 128, 96, [], 1000);
+    expect(res.status).toBe('UNAVAILABLE');
+    expect(res.flowAllowed).toBe(false);
+    expect(stab.getHistory()).toHaveLength(1);
+  });
+});
+
+describe('localDb CSV security & audit', () => {
+  it('protege células contra CSV Injection', () => {
+    expect(sanitizeCsvCell('=CMD()')).toBe("'=CMD()");
+    expect(sanitizeCsvCell('+SUM(A1:A2)')).toBe("'+SUM(A1:A2)");
+    expect(sanitizeCsvCell('Pasto Norte')).toBe('Pasto Norte');
+  });
+
+  it('gera CSV com linha virtual, indicadores e histórico de estabilização', () => {
+    const cfg = createDefaultLineConfig('sess_1');
+    const csv = buildSessionCsv({
+      id: 'sess_1',
+      mode: 'porteira',
+      source: 'camera',
+      lotName: 'Piquete 4',
+      startedAt: 1700000000000,
+      endedAt: 1700000600000,
+      counts: { bezerro: 2, vaca: 3, boi: 1, total: 6 },
+      indicators: {
+        occupancy: 2,
+        entries: 6,
+        exits: 1,
+        totalCrossings: 7,
+        uniqueConfirmed: 6,
+        uncertainCount: 0,
+        byCategory: { bezerro: 2, vaca: 3, boi: 1, total: 6 },
+      },
+      countingLineConfig: cfg,
+      events: [],
+      stabilizationHistory: [
+        {
+          session_id: 'sess_1',
+          timestamp: 1700000010000,
+          status: 'LOW_QUALITY',
+          quality_score: 0.3,
+          reason: 'Movimento brusco',
+        },
+      ],
+      modelName: 'boiscanner.onnx',
+    });
+    expect(csv).toContain('LinhaVirtual,Orientacao,HORIZONTAL');
+    expect(csv).toContain('Indicadores,Entradas,6');
+    expect(csv).toContain('EstabilizacaoHorarioISO,Status,Score,Motivo');
+  });
+});

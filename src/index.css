@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --color-dark-forest: #123B2A;
+  --color-tech-green: #20C997;
+  --color-signal-blue: #2386C8;
+  --color-warning: #D97706;
+  --color-on-warning: #2A2A2A;
+  --color-warning-container: #FEF3C7;
+  --color-on-warning-container: #78350F;
+
+  --color-light-primary: #123B2A;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #CEFBE2;
+  --color-light-on-primary-container: #002114;
+  --color-light-secondary: #006C4F;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #BCFFE0;
+  --color-light-on-secondary-container: #002116;
+  --color-light-tertiary: #00639A;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-tertiary-container: #E8F2FF;
+  --color-light-on-tertiary-container: #001D32;
+  --color-light-error: #BA1A1A;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #410002;
+  --color-light-background: #F5F7F6;
+  --color-light-surface: #F5F7F6;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #EFF1F0;
+  --color-light-surface-container: #E6E9E8;
+  --color-light-surface-container-high: #DDE4DE;
+  --color-light-on-surface: #17211D;
+  --color-light-on-surface-variant: #414844;
+  --color-light-outline: #717973;
+  --color-light-outline-variant: #C1C8C2;
+
+  --color-dark-primary: #20C997;
+  --color-dark-on-primary: #002116;
+  --color-dark-primary-container: #123B2A;
+  --color-dark-on-primary-container: #CEFBE2;
+  --color-dark-tertiary: #5DB2F7;
+  --color-dark-background: #0E1412;
+  --color-dark-surface: #111815;
+  --color-dark-surface-container: #1D2823;
+  --color-dark-surface-container-high: #26332D;
+  --color-dark-on-surface: #E6ECE9;
+  --color-dark-on-surface-variant: #C1C8C2;
+  --color-dark-outline-variant: #36423C;
+
+  --font-headline: "Mulish", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: var(--font-body);
+  }
+}
+
+input[type='range'] {
+  accent-color: #123B2A;
+}
