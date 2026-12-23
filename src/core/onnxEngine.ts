@@ -364,8 +364,13 @@ export class YoloOnnxEngine {
   ): Promise<InferenceResult> {
     const start = performance.now();
 
-    if (!this.session || !this.ort || !source) {
+    // Modo Demo explícito (source === null) usa simulação; câmera/vídeo/foto reais aguardam o modelo ONNX carregar
+    if (!source) {
       return this.runSimulation(mode, start);
+    }
+
+    if (!this.session || !this.ort) {
+      return { detections: [], latencyMs: performance.now() - start };
     }
 
     const pre = this.preprocess(source);

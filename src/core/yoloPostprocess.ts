@@ -18,6 +18,8 @@ export interface YoloDecodeOptions {
 }
 
 const DEFAULT_3CLASS_MAP: readonly CattleCategory[] = ['bezerro', 'vaca', 'boi'];
+const COCO_HORSE_CLASS_INDEX = 17;
+const COCO_SHEEP_CLASS_INDEX = 18;
 const COCO_COW_CLASS_INDEX = 19;
 
 export function clamp01(value: number): number {
@@ -137,12 +139,26 @@ export function parseYoloOutput(
     let bestScore = confidenceThreshold;
 
     if (isCoco) {
-      const score = isChannelsFirst
+      const cowScore = isChannelsFirst
         ? (outputData[(4 + COCO_COW_CLASS_INDEX) * numAnchors + i] ?? 0)
         : (outputData[i * numChannels + (4 + COCO_COW_CLASS_INDEX)] ?? 0);
-      if (score >= bestScore) {
-        bestScore = score;
+
+      if (cowScore >= bestScore) {
+        bestScore = cowScore;
         bestClass = COCO_COW_CLASS_INDEX;
+      } else if (cowScore >= 0.08) {
+        // Recupera gado zebuíno/bezerros quando o COCO divide probabilidade entre cow e sheep/horse
+        const sheepScore = isChannelsFirst
+          ? (outputData[(4 + COCO_SHEEP_CLASS_INDEX) * numAnchors + i] ?? 0)
+          : (outputData[i * numChannels + (4 + COCO_SHEEP_CLASS_INDEX)] ?? 0);
+        const horseScore = isChannelsFirst
+          ? (outputData[(4 + COCO_HORSE_CLASS_INDEX) * numAnchors + i] ?? 0)
+          : (outputData[i * numChannels + (4 + COCO_HORSE_CLASS_INDEX)] ?? 0);
+        const combinedBovine = cowScore + Math.max(sheepScore, horseScore);
+        if (combinedBovine >= Math.max(0.34, confidenceThreshold + 0.14)) {
+          bestScore = Math.min(0.99, combinedBovine);
+          bestClass = COCO_COW_CLASS_INDEX;
+        }
       }
     } else {
       for (let c = 0; c < numClasses; c++) {
@@ -192,7 +208,7 @@ export function parseYoloOutput(
       y2: clamp01(origY2 / transform.origHeight),
     };
 
-    if (bbox.x2 - bbox.x1 < 0.015 || bbox.y2 - bbox.y1 < 0.015) {
+    if (bbox.x2 - bbox.x1 < 0.012 || bbox.y2 - bbox.y1 < 0.012) {
       continue;
     }
 

@@ -66,7 +66,9 @@ export function App() {
         return;
       }
 
-      const resp = await fetch('/models/boiscanner.onnx', { method: 'GET' });
+      const resp = await fetch('/models/boiscanner.onnx?v=yolo11n-coco-fp32', {
+        method: 'GET',
+      });
       if (
         resp.ok &&
         !resp.headers.get('content-type')?.includes('text/html')
@@ -75,7 +77,7 @@ export function App() {
         if (buffer.byteLength > 1024) {
           const meta = await engine.loadFromBuffer(
             buffer,
-            'yolo11n (boiscanner.onnx)'
+            'yolo11n COCO (vacas)'
           );
           setModelMeta(meta);
           return;
@@ -169,6 +171,8 @@ export function App() {
         engine={engine}
         modelMeta={modelMeta}
         isLoadingModel={isLoadingModel}
+        modelError={modelError}
+        onRetryLoadModel={() => void loadDefaultOrStoredModel()}
         onBackToDashboard={() => setScreen('dashboard')}
         onFinishSession={handleFinishSession}
         onDatasetCaptured={handleDatasetCaptured}

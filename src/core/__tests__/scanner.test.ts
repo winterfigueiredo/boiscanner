@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { LineCrossingTracker } from '../lineTracker';
 import { MotionStabilizer } from '../motionStabilizer';
 import { UniqueCattleTracker } from '../uniqueTracker';
+import { computeMediaViewport } from '../canvasOverlay';
 import { parseYoloOutput, computeIoU } from '../yoloPostprocess';
 import {
   createDefaultLineConfig,
@@ -76,6 +77,63 @@ describe('yoloPostprocess', () => {
     expect(dets).toHaveLength(2);
     expect(dets[0]?.category).toBe('bezerro');
     expect(dets[1]?.category).toBe('boi');
+  });
+
+  it('decodifica tensor COCO [1, 84, N] identificando vacas (cow=19) e ignorando pessoas/carros', () => {
+    const numAnchors = 100;
+    const data = new Float32Array(84 * numAnchors);
+    // Anchor 0: pessoa (class 0 = 0.95) -> deve ser ignorada
+    data[0] = 100;
+    data[numAnchors + 0] = 100;
+    data[2 * numAnchors + 0] = 80;
+    data[3 * numAnchors + 0] = 160;
+    data[(4 + 0) * numAnchors + 0] = 0.95;
+
+    // Anchor 1: vaca (class 19 = 0.72) -> deve ser detectada como vaca
+    data[1] = 320;
+    data[numAnchors + 1] = 300;
+    data[2 * numAnchors + 1] = 180;
+    data[3 * numAnchors + 1] = 140;
+    data[(4 + 19) * numAnchors + 1] = 0.72;
+
+    // Anchor 2: zebuíno dividido entre cow (0.14) e sheep (0.28) -> soma 0.42 -> recuperado como vaca
+    data[2] = 500;
+    data[numAnchors + 2] = 320;
+    data[2 * numAnchors + 2] = 120;
+    data[3 * numAnchors + 2] = 100;
+    data[(4 + 19) * numAnchors + 2] = 0.14;
+    data[(4 + 18) * numAnchors + 2] = 0.28;
+
+    const dets = parseYoloOutput(data, [1, 84, numAnchors], {
+      confidenceThreshold: 0.18,
+      iouThreshold: 0.45,
+      transform: {
+        inputSize: 640,
+        scale: 1,
+        padX: 0,
+        padY: 0,
+        origWidth: 640,
+        origHeight: 640,
+      },
+    });
+
+    expect(dets).toHaveLength(2);
+    expect(dets[0]?.category).toBe('vaca');
+    expect(dets[1]?.category).toBe('vaca');
+  });
+
+  it('calcula projeção object-cover e object-contain para alinhar marcações no celular', () => {
+    // Celular retrato 400x800 exibindo vídeo paisagem 1280x720 com object-cover
+    const cover = computeMediaViewport(400, 800, 1280, 720, 'cover');
+    expect(cover.drawH).toBeCloseTo(800, 1);
+    expect(cover.drawW).toBeGreaterThan(400);
+    expect(cover.offsetX).toBeLessThan(0);
+
+    // Foto paisagem 1280x720 exibida com object-contain em 400x800
+    const contain = computeMediaViewport(400, 800, 1280, 720, 'contain');
+    expect(contain.drawW).toBeCloseTo(400, 1);
+    expect(contain.drawH).toBeCloseTo(225, 1);
+    expect(contain.offsetY).toBeGreaterThan(0);
   });
 });
 
@@ -212,18 +270,18 @@ describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => 
     tracker.reset('sess_uniq_1');
 
     // Frame 1 com confiança média (aguarda 2º frame para confirmar)
-    const r1 = tracker.update([makeDet(0.25, 0.4, 0.6, 1, 'boi')], 1000);
+    const r1 = tracker.update([makeDet(0.25, 0.4, 0.35, 1, 'boi')], 1000);
     expect(r1.indicators.uniqueConfirmed).toBe(0);
     expect(r1.indicators.occupancy).toBe(1);
 
     // Frame 2 confirma o indivíduo único (+1)
-    const r2 = tracker.update([makeDet(0.32, 0.43, 0.65, 1, 'boi')], 1200);
+    const r2 = tracker.update([makeDet(0.32, 0.43, 0.4, 1, 'boi')], 1200);
     expect(r2.indicators.uniqueConfirmed).toBe(1);
     expect(r2.indicators.byCategory.boi).toBe(1);
     expect(r2.tracks[0]?.animalId).toBe('BOV-001');
 
     // Frame 3: queda momentânea de score (tremor/oclusão) recuperada pelo estágio 2 ByteTrack sem duplicar
-    const r3 = tracker.update([makeDet(0.38, 0.46, 0.31, 1, 'boi')], 1400);
+    const r3 = tracker.update([makeDet(0.38, 0.46, 0.19, 1, 'boi')], 1400);
     expect(r3.indicators.uniqueConfirmed).toBe(1);
     expect(r3.tracks[0]?.animalId).toBe('BOV-001');
   });

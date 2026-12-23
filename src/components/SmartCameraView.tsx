@@ -35,7 +35,12 @@ import {
 } from '../types/scanner';
 import { UniqueCattleTracker } from '../core/uniqueTracker';
 import type { YoloOnnxEngine } from '../core/onnxEngine';
-import { drawPastureOverlay, drawUniqueOverlay } from '../core/canvasOverlay';
+import {
+  computeMediaViewport,
+  drawPastureOverlay,
+  drawUniqueOverlay,
+  type MediaViewport,
+} from '../core/canvasOverlay';
 import { useWakeLock } from '../hooks/useWakeLock';
 
 interface SmartCameraViewProps {
@@ -44,6 +49,8 @@ interface SmartCameraViewProps {
   engine: YoloOnnxEngine;
   modelMeta: ModelMetadata;
   isLoadingModel: boolean;
+  modelError: string | null;
+  onRetryLoadModel: () => void;
   onBackToDashboard: () => void;
   onFinishSession: (session: CountSession) => Promise<void>;
   onDatasetCaptured: (sample: DatasetSample) => Promise<void>;
@@ -67,6 +74,8 @@ export function SmartCameraView({
   engine,
   modelMeta,
   isLoadingModel,
+  modelError,
+  onRetryLoadModel,
   onBackToDashboard,
   onFinishSession,
   onDatasetCaptured,
@@ -83,11 +92,15 @@ export function SmartCameraView({
     createEmptyIndicators
   );
   const [reidMatches, setReidMatches] = useState(0);
-  const [avgConfidence, setAvgConfidence] = useState(96);
+  const [avgConfidence, setAvgConfidence] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Modo A Pasto
   const [pastureImageUrl, setPastureImageUrl] = useState<string | null>(null);
+  const [pastureImageSize, setPastureImageSize] = useState<{
+    w: number;
+    h: number;
+  } | null>(null);
   const [pasturePins, setPasturePins] = useState<PasturePin[]>([]);
   const [activeBrush, setActiveBrush] = useState<CattleCategory>('vaca');
   const [isAnalyzingSnapshot, setIsAnalyzingSnapshot] = useState(false);
@@ -208,8 +221,20 @@ export function SmartCameraView({
       return;
     }
 
-    drawUniqueOverlay(ctx, w, h, trackerRef.current.getActiveTracks());
-  }, [mode, isRunning, cameraError]);
+    const video = videoRef.current;
+    const viewport: MediaViewport | undefined =
+      source !== 'demo' && video && video.videoWidth > 0 && video.videoHeight > 0
+        ? computeMediaViewport(w, h, video.videoWidth, video.videoHeight, 'cover')
+        : undefined;
+
+    drawUniqueOverlay(
+      ctx,
+      w,
+      h,
+      trackerRef.current.getActiveTracks(),
+      viewport
+    );
+  }, [mode, isRunning, cameraError, source]);
 
   // Overlay modo A Pasto
   useEffect(() => {
@@ -226,7 +251,17 @@ export function SmartCameraView({
       canvas.width = w;
       canvas.height = h;
     }
-    drawPastureOverlay(ctx, w, h, pasturePins);
+    const viewport =
+      pastureImageSize && pastureImageSize.w > 0 && pastureImageSize.h > 0
+        ? computeMediaViewport(
+            w,
+            h,
+            pastureImageSize.w,
+            pastureImageSize.h,
+            'contain'
+          )
+        : undefined;
+    drawPastureOverlay(ctx, w, h, pasturePins, viewport);
     const pinCounts = countPins(pasturePins);
     setIndicators((prev) => ({
       ...prev,
@@ -235,7 +270,7 @@ export function SmartCameraView({
       entries: pinCounts.total,
       byCategory: pinCounts,
     }));
-  }, [mode, pasturePins, pastureImageUrl]);
+  }, [mode, pasturePins, pastureImageUrl, pastureImageSize]);
 
   // Loop em tempo real: YOLO11n ONNX + ByteTrack + Re-ID (zero estabilização visual)
   useEffect(() => {
@@ -278,14 +313,24 @@ export function SmartCameraView({
 
       isInferringRef.current = true;
       void engine
-        .detect(mediaEl, 0.28, 'porteira')
+        .detect(mediaEl, 0.18, 'porteira')
         .then((res) => {
           if (cancelled) return;
           const trackRes = trackerRef.current.update(res.detections);
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
-            drawUniqueOverlay(ctx, w, h, trackRes.tracks);
+            const viewport =
+              mediaEl && mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0
+                ? computeMediaViewport(
+                    w,
+                    h,
+                    mediaEl.videoWidth,
+                    mediaEl.videoHeight,
+                    'cover'
+                  )
+                : undefined;
+            drawUniqueOverlay(ctx, w, h, trackRes.tracks, viewport);
           }
 
           const now = performance.now();
@@ -326,8 +371,20 @@ export function SmartCameraView({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width;
-    const y = (e.clientY - rect.top) / rect.height;
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+    const vp =
+      pastureImageSize && pastureImageSize.w > 0 && pastureImageSize.h > 0
+        ? computeMediaViewport(
+            rect.width,
+            rect.height,
+            pastureImageSize.w,
+            pastureImageSize.h,
+            'contain'
+          )
+        : { offsetX: 0, offsetY: 0, drawW: rect.width, drawH: rect.height };
+    const x = Math.max(0, Math.min(1, (clickX - vp.offsetX) / vp.drawW));
+    const y = Math.max(0, Math.min(1, (clickY - vp.offsetY) / vp.drawH));
     const hitIdx = pasturePins.findIndex(
       (p) => Math.hypot(p.x - x, p.y - y) < 0.05
     );
@@ -415,7 +472,7 @@ export function SmartCameraView({
   ) => {
     setIsAnalyzingSnapshot(true);
     try {
-      const res = await engine.detect(el, 0.35, 'pasto');
+      const res = await engine.detect(el, 0.2, 'pasto');
       const pins: PasturePin[] = res.detections.map((det, idx) => ({
         id: `ai_${Date.now()}_${idx}`,
         x: (det.bbox.x1 + det.bbox.x2) / 2,
@@ -427,7 +484,11 @@ export function SmartCameraView({
       }));
       setPasturePins(pins);
       sessionStartRef.current = Date.now();
-      showToast(`${pins.length} bovino(s) detectado(s).`);
+      showToast(
+        pins.length > 0
+          ? `${pins.length} vaca(s) marcada(s).`
+          : 'Nenhuma vaca detectada — toque na foto para marcar.'
+      );
     } finally {
       setIsAnalyzingSnapshot(false);
     }
@@ -454,6 +515,7 @@ export function SmartCameraView({
       setPastureImageUrl(url);
       const img = new Image();
       img.onload = () => {
+        setPastureImageSize({ w: img.naturalWidth, h: img.naturalHeight });
         void runPastureDetection(img);
       };
       img.src = url;
@@ -464,6 +526,7 @@ export function SmartCameraView({
   const handlePastureSnapshot = async () => {
     if (source === 'demo') {
       setPastureImageUrl(null);
+      setPastureImageSize(null);
       await runPastureDetection(null);
       return;
     }
@@ -479,6 +542,7 @@ export function SmartCameraView({
     snap.width = video.videoWidth;
     snap.height = video.videoHeight;
     snap.getContext('2d')?.drawImage(video, 0, 0);
+    setPastureImageSize({ w: video.videoWidth, h: video.videoHeight });
     setPastureImageUrl(snap.toDataURL('image/jpeg', 0.85));
     await runPastureDetection(video);
   };
@@ -623,9 +687,23 @@ export function SmartCameraView({
 
           <div className="flex items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-dark-outline-variant bg-dark-surface/90 px-3 py-1.5 font-mono text-[12px] font-semibold tabular-nums text-dark-on-surface">
-              <span className="h-2 w-2 rounded-full bg-tech-green" />
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  modelError
+                    ? 'bg-warning'
+                    : isLoadingModel
+                      ? 'animate-pulse bg-warning'
+                      : 'bg-tech-green'
+                }`}
+              />
               <span>
-                {isLoadingModel ? 'Carregando IA' : `Detecção ${avgConfidence}%`}
+                {modelError
+                  ? 'Erro IA'
+                  : isLoadingModel
+                    ? 'Carregando IA...'
+                    : avgConfidence !== null
+                      ? `Vaca ${avgConfidence}%`
+                      : 'Buscando vacas'}
               </span>
             </span>
 
@@ -686,6 +764,21 @@ export function SmartCameraView({
             >
               <Camera className="h-4 w-4" />
               <span>Salvar frame p/ Dataset</span>
+            </button>
+          </div>
+        ) : null}
+
+        {modelError && source !== 'demo' ? (
+          <div className="flex items-center justify-between gap-2 rounded-[12px] border border-warning bg-warning-container p-2.5 text-on-warning-container">
+            <span className="text-[12px] font-semibold leading-snug">
+              Falha ao carregar IA: {modelError}
+            </span>
+            <button
+              type="button"
+              onClick={onRetryLoadModel}
+              className="shrink-0 rounded-[8px] bg-on-warning-container px-2.5 py-1 text-[11px] font-semibold text-warning-container"
+            >
+              Recarregar
             </button>
           </div>
         ) : null}

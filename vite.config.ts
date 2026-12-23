@@ -102,10 +102,10 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: /\/models\/.*\.onnx$/,
-            handler: 'CacheFirst',
+            urlPattern: /\/models\/.*\.onnx(?:\?.*)?$/,
+            handler: 'StaleWhileRevalidate',
             options: {
-              cacheName: 'onnx-models-cache',
+              cacheName: 'onnx-models-cache-v2',
               expiration: {
                 maxEntries: 4,
                 maxAgeSeconds: 60 * 60 * 24 * 30,

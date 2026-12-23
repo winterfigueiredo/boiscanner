@@ -44,13 +44,13 @@ export interface UniqueTrackerUpdateResult {
   reidMatches: number;
 }
 
-const HIGH_SCORE_THRESHOLD = 0.42;
-const IMMEDIATE_CONFIRM_SCORE = 0.78;
+const HIGH_SCORE_THRESHOLD = 0.22;
+const IMMEDIATE_CONFIRM_SCORE = 0.5;
 const MIN_CONFIRM_AGE = 2;
 const MAX_LOST_FRAMES = 22;
-const STAGE1_MIN_AFFINITY = 0.34;
-const STAGE2_MIN_IOU = 0.22;
-const STAGE2_MAX_DIST = 0.24;
+const STAGE1_MIN_AFFINITY = 0.3;
+const STAGE2_MIN_IOU = 0.2;
+const STAGE2_MAX_DIST = 0.26;
 const REID_MATCH_THRESHOLD = 0.9;
 const REID_UNCERTAIN_THRESHOLD = 0.84;
 const REID_MEMORY_MS = 45_000;
