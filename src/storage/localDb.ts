@@ -1,10 +1,11 @@
-import type { CountSession, DatasetSample } from '../types/scanner';
+import type { AnimalProfile, CountSession, DatasetSample } from '../types/scanner';
 
 const DB_NAME = 'boiscanner_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_SESSIONS = 'sessions';
 const STORE_MODELS = 'models';
 const STORE_DATASET = 'dataset';
+const STORE_ANIMALS = 'animals';
 
 export interface StoredOnnxModel {
   key: 'active';
@@ -28,6 +29,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_DATASET)) {
         db.createObjectStore(STORE_DATASET, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_ANIMALS)) {
+        db.createObjectStore(STORE_ANIMALS, { keyPath: 'animalId' });
       }
     };
 
@@ -139,6 +143,46 @@ export async function deleteDatasetSample(id: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_DATASET, 'readwrite');
     tx.objectStore(STORE_DATASET).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveAnimalProfiles(
+  profiles: readonly AnimalProfile[]
+): Promise<void> {
+  if (profiles.length === 0) return;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ANIMALS, 'readwrite');
+    const store = tx.objectStore(STORE_ANIMALS);
+    for (const profile of profiles) {
+      store.put(profile);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function listAnimalProfiles(): Promise<AnimalProfile[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ANIMALS, 'readonly');
+    const req = tx.objectStore(STORE_ANIMALS).getAll();
+    req.onsuccess = () => {
+      const items = (req.result as AnimalProfile[]) ?? [];
+      items.sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+      resolve(items);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function clearAnimalProfiles(): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ANIMALS, 'readwrite');
+    tx.objectStore(STORE_ANIMALS).clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

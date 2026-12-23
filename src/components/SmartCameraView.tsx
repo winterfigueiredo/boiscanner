@@ -22,6 +22,7 @@ import {
   MAX_VIDEO_FILE_BYTES,
   createEmptyIndicators,
   sumCounts,
+  type AnimalProfile,
   type CategoryCounts,
   type CattleCategory,
   type CountSession,
@@ -49,7 +50,10 @@ interface SmartCameraViewProps {
   modelMeta: ModelMetadata;
   isLoadingModel: boolean;
   modelError: string | null;
+  savedProfiles: readonly AnimalProfile[];
   onRetryLoadModel: () => void;
+  onSaveProfiles: (profiles: AnimalProfile[]) => Promise<void>;
+  onClearSavedProfiles: () => Promise<void>;
   onBackToDashboard: () => void;
   onFinishSession: (session: CountSession) => Promise<void>;
   onDatasetCaptured: (sample: DatasetSample) => Promise<void>;
@@ -74,7 +78,10 @@ export function SmartCameraView({
   modelMeta,
   isLoadingModel,
   modelError,
+  savedProfiles,
   onRetryLoadModel,
+  onSaveProfiles,
+  onClearSavedProfiles,
   onBackToDashboard,
   onFinishSession,
   onDatasetCaptured,
@@ -82,6 +89,9 @@ export function SmartCameraView({
   const sessionIdRef = useRef<string>(`sess_${Date.now()}`);
   const [mode, setMode] = useState<ScannerMode>(initialMode);
   const [source, setSource] = useState<MediaSourceType>('camera');
+  const [useSavedMemory, setUseSavedMemory] = useState(
+    savedProfiles.length > 0
+  );
   const [isRunning, setIsRunning] = useState(false);
   const [isInitializingCamera, setIsInitializingCamera] = useState(true);
   const [cameraReady, setCameraReady] = useState(false);
@@ -91,8 +101,14 @@ export function SmartCameraView({
     createEmptyIndicators
   );
   const [reidMatches, setReidMatches] = useState(0);
+  const [recordedCount, setRecordedCount] = useState(savedProfiles.length);
   const [avgConfidence, setAvgConfidence] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const savedProfilesRef = useRef(savedProfiles);
+  savedProfilesRef.current = savedProfiles;
+  const useSavedMemoryRef = useRef(useSavedMemory);
+  useSavedMemoryRef.current = useSavedMemory;
 
   // Modo A Pasto
   const [pastureImageUrl, setPastureImageUrl] = useState<string | null>(null);
@@ -176,10 +192,12 @@ export function SmartCameraView({
     }
   }, [stopCameraStream]);
 
-  // Inicia câmera automaticamente ao entrar na tela (zero espera de estabilização)
+  // Inicia câmera automaticamente ao entrar na tela (carregando características gravadas se ativo)
   useEffect(() => {
     let mounted = true;
-    trackerRef.current.reset(sessionIdRef.current);
+    const preload = useSavedMemoryRef.current ? savedProfilesRef.current : [];
+    trackerRef.current.reset(sessionIdRef.current, preload);
+    setRecordedCount(trackerRef.current.getKnownCount());
     void startCamera().then((ok) => {
       if (mounted && ok && initialMode === 'porteira') {
         sessionStartRef.current = Date.now();
@@ -327,6 +345,7 @@ export function SmartCameraView({
           if (trackRes.newEvents.length > 0 || now - lastUiSync >= 260) {
             setIndicators(trackRes.indicators);
             setReidMatches(trackRes.reidMatches);
+            setRecordedCount(trackRes.recordedProfilesCount);
             if (res.detections.length > 0) {
               const meanScore =
                 res.detections.reduce((a, d) => a + d.score, 0) /
@@ -397,12 +416,29 @@ export function SmartCameraView({
 
   const handleResetCount = () => {
     sessionIdRef.current = `sess_${Date.now()}`;
-    trackerRef.current.reset(sessionIdRef.current);
+    const preload = useSavedMemory ? savedProfiles : [];
+    trackerRef.current.reset(sessionIdRef.current, preload);
     setIndicators(createEmptyIndicators());
     setReidMatches(0);
+    setRecordedCount(trackerRef.current.getKnownCount());
     setAvgConfidence(null);
     sessionStartRef.current = Date.now();
     showToast('Contagem zerada');
+  };
+
+  const handleToggleMemoryMode = () => {
+    const next = !useSavedMemory;
+    setUseSavedMemory(next);
+    sessionIdRef.current = `sess_${Date.now()}`;
+    trackerRef.current.reset(sessionIdRef.current, next ? savedProfiles : []);
+    setIndicators(createEmptyIndicators());
+    setReidMatches(0);
+    setRecordedCount(trackerRef.current.getKnownCount());
+    showToast(
+      next
+        ? `Re-ID com banco salvo (${savedProfiles.length} perfis)`
+        : 'Re-ID apenas desta sessão'
+    );
   };
 
   const handleTogglePause = () => {
@@ -449,9 +485,13 @@ export function SmartCameraView({
     }
 
     sessionIdRef.current = `sess_${Date.now()}`;
-    trackerRef.current.reset(sessionIdRef.current);
+    trackerRef.current.reset(
+      sessionIdRef.current,
+      useSavedMemory ? savedProfiles : []
+    );
     setIndicators(createEmptyIndicators());
     setReidMatches(0);
+    setRecordedCount(trackerRef.current.getKnownCount());
     sessionStartRef.current = Date.now();
     setIsRunning(true);
     showToast('Vídeo carregado');
@@ -571,6 +611,12 @@ export function SmartCameraView({
     setIsRunning(false);
     stopCameraStream();
 
+    const recordedAnimals =
+      mode === 'porteira' ? trackerRef.current.exportProfiles() : [];
+    if (recordedAnimals.length > 0) {
+      await onSaveProfiles(recordedAnimals).catch(() => undefined);
+    }
+
     const session: CountSession = {
       id: sessionIdRef.current,
       mode,
@@ -590,6 +636,7 @@ export function SmartCameraView({
       },
       events: mode === 'porteira' ? trackerRef.current.getEvents() : [],
       stabilizationHistory: [],
+      recordedAnimals,
       modelName: modelMeta.name,
       snapshotDataUrl: pastureImageUrl ?? undefined,
     };
@@ -667,10 +714,15 @@ export function SmartCameraView({
               </span>
             </span>
 
-            <span className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-tech-green bg-dark-primary-container px-3 py-1 text-[12px] font-semibold text-dark-on-primary-container">
+            <button
+              type="button"
+              onClick={handleToggleMemoryMode}
+              title="Alternar entre memória do lote atual ou banco salvo no aparelho"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-tech-green bg-dark-primary-container px-3 py-1 text-[12px] font-semibold text-dark-on-primary-container"
+            >
               <Fingerprint className="h-[15px] w-[15px]" />
-              <span>Re-ID Ativo</span>
-            </span>
+              <span>Re-ID · {recordedCount}</span>
+            </button>
 
             <button
               type="button"
@@ -716,6 +768,24 @@ export function SmartCameraView({
               <Camera className="h-4 w-4" />
               <span>Salvar frame p/ Dataset</span>
             </button>
+
+            {savedProfiles.length > 0 ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowToolsMenu(false);
+                  await onClearSavedProfiles();
+                  setUseSavedMemory(false);
+                  trackerRef.current.reset(sessionIdRef.current, []);
+                  setRecordedCount(0);
+                  showToast('Banco de características limpo');
+                }}
+                className="flex min-h-[40px] items-center gap-2 rounded-[10px] px-3 text-left text-[13px] font-semibold text-warning hover:bg-dark-surface-container"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Limpar banco Re-ID ({savedProfiles.length})</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
 

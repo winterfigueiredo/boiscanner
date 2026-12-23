@@ -1,6 +1,7 @@
 import {
   createEmptyCounts,
   createEmptyIndicators,
+  type AnimalProfile,
   type BBox,
   type CattleCategory,
   type CrossingEvent,
@@ -9,15 +10,25 @@ import {
   type IdentityStatus,
   type TrackedAnimal,
 } from '../types/scanner';
+import { blendSignature, compareAnimalSignatures } from './animalSignature';
 import { computeIoU } from './yoloPostprocess';
 
 interface RegisteredAnimal {
   animalId: string;
+  name?: string;
+  brand?: string;
+  purchaseDate?: string;
+  affiliationId?: string;
   category: CattleCategory;
-  appearance: Float32Array;
+  /** Galeria multi-ângulo de assinaturas (até MAX_TEMPLATES_PER_ANIMAL) */
+  templates: Float32Array[];
   aspectRatio: number;
-  lastCenter: { x: number; y: number };
+  thumbnailDataUrl?: string;
+  bestThumbScore: number;
+  seenCount: number;
+  firstSeenAt: number;
   lastSeenAt: number;
+  lastCenter: { x: number; y: number };
 }
 
 interface InternalUniqueTrack {
@@ -31,6 +42,7 @@ interface InternalUniqueTrack {
   vy: number;
   score: number;
   appearance?: Float32Array;
+  thumbnailDataUrl?: string;
   categoryVotes: Record<CattleCategory, number>;
   category: CattleCategory;
   missedFrames: number;
@@ -42,19 +54,21 @@ export interface UniqueTrackerUpdateResult {
   newEvents: CrossingEvent[];
   indicators: FlowIndicators;
   reidMatches: number;
+  recordedProfilesCount: number;
 }
 
 const HIGH_SCORE_THRESHOLD = 0.22;
 const IMMEDIATE_CONFIRM_SCORE = 0.5;
 const MIN_CONFIRM_AGE = 2;
-const MAX_LOST_FRAMES = 22;
+const MAX_LOST_FRAMES = 24;
 const STAGE1_MIN_AFFINITY = 0.3;
 const STAGE2_MIN_IOU = 0.2;
 const STAGE2_MAX_DIST = 0.26;
-const REID_MATCH_THRESHOLD = 0.9;
-const REID_UNCERTAIN_THRESHOLD = 0.84;
-const REID_MEMORY_MS = 45_000;
-const REID_UNCERTAIN_WINDOW_MS = 6_000;
+const MAX_TEMPLATES_PER_ANIMAL = 5;
+const NEW_TEMPLATE_NOVELTY_MAX_SIM = 0.94;
+const REID_MATCH_THRESHOLD = 0.86;
+const REID_UNCERTAIN_THRESHOLD = 0.8;
+const REID_UNCERTAIN_WINDOW_MS = 12_000;
 
 function getBoxCenter(bbox: BBox): { x: number; y: number } {
   return {
@@ -89,41 +103,16 @@ function getWinningCategory(
   return winner;
 }
 
-function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 0;
-  let dot = 0;
-  let magA = 0;
-  let magB = 0;
-  for (let i = 0; i < len; i++) {
-    const va = a[i] ?? 0;
-    const vb = b[i] ?? 0;
-    dot += va * vb;
-    magA += va * va;
-    magB += vb * vb;
-  }
-  const denom = Math.sqrt(magA) * Math.sqrt(magB);
-  return denom > 0 ? dot / denom : 0;
-}
-
-function blendAppearance(
-  target: Float32Array,
-  incoming: Float32Array,
-  alpha = 0.18
-): Float32Array {
-  const len = Math.min(target.length, incoming.length);
-  const out = new Float32Array(len);
-  const keep = 1 - alpha;
-  for (let i = 0; i < len; i++) {
-    out[i] = (target[i] ?? 0) * keep + (incoming[i] ?? 0) * alpha;
-  }
-  return out;
+function parseAnimalNumber(animalId: string): number {
+  const num = Number.parseInt(animalId.replace(/\D+/g, ''), 10);
+  return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
 /**
- * Rastreador multi-objeto estilo ByteTrack (2 estágios) + Re-ID espacial leve
- * para contagem direta de indivíduos únicos — sem depender de estabilização
- * visual nem de linha virtual fixa.
+ * Rastreador multi-objeto estilo ByteTrack (2 estágios) + galeria Re-ID
+ * multi-template de 64 características biométricas/visuais por animal.
+ * Grava características de múltiplos ângulos de cada vaca para evitar
+ * dupla contagem tanto na mesma sessão quanto ao reaparecer na câmera.
  */
 export class UniqueCattleTracker {
   private sessionId = 'session_default';
@@ -135,7 +124,10 @@ export class UniqueCattleTracker {
   private indicators: FlowIndicators = createEmptyIndicators();
   private reidMatches = 0;
 
-  public reset(sessionId = `sess_${Date.now()}`): void {
+  public reset(
+    sessionId = `sess_${Date.now()}`,
+    preloadedProfiles: readonly AnimalProfile[] = []
+  ): void {
     this.sessionId = sessionId;
     this.nextTrackId = 1;
     this.nextAnimalNumber = 1;
@@ -144,6 +136,68 @@ export class UniqueCattleTracker {
     this.knownAnimals = [];
     this.indicators = createEmptyIndicators();
     this.reidMatches = 0;
+
+    if (preloadedProfiles.length > 0) {
+      this.loadKnownProfiles(preloadedProfiles);
+    }
+  }
+
+  /**
+   * Carrega características previamente gravadas (IndexedDB) para impedir
+   * que vacas já registradas sejam contadas novamente.
+   */
+  public loadKnownProfiles(profiles: readonly AnimalProfile[]): void {
+    let maxNum = this.nextAnimalNumber - 1;
+    for (const p of profiles) {
+      if (this.knownAnimals.some((k) => k.animalId === p.animalId)) continue;
+      const templates = p.templates
+        .filter((t) => Array.isArray(t) && t.length > 0)
+        .slice(0, MAX_TEMPLATES_PER_ANIMAL)
+        .map((t) => new Float32Array(t));
+      if (templates.length === 0) continue;
+
+      maxNum = Math.max(maxNum, parseAnimalNumber(p.animalId));
+      this.knownAnimals.push({
+        animalId: p.animalId,
+        name: p.name,
+        brand: p.brand,
+        purchaseDate: p.purchaseDate,
+        affiliationId: p.affiliationId,
+        category: p.category,
+        templates,
+        aspectRatio: p.aspectRatio || 1.2,
+        thumbnailDataUrl: p.thumbnailDataUrl,
+        bestThumbScore: p.thumbnailDataUrl ? 0.6 : 0,
+        seenCount: Math.max(1, p.seenCount),
+        firstSeenAt: p.firstSeenAt,
+        lastSeenAt: p.lastSeenAt,
+        lastCenter: { x: 0.5, y: 0.5 },
+      });
+    }
+    this.nextAnimalNumber = Math.max(this.nextAnimalNumber, maxNum + 1);
+  }
+
+  public exportProfiles(): AnimalProfile[] {
+    return this.knownAnimals.map((a) => ({
+      animalId: a.animalId,
+      name: a.name,
+      brand: a.brand,
+      purchaseDate: a.purchaseDate,
+      affiliationId: a.affiliationId,
+      category: a.category,
+      templates: a.templates.map((t) =>
+        Array.from(t, (v) => Number(v.toFixed(4)))
+      ),
+      aspectRatio: Number(a.aspectRatio.toFixed(3)),
+      thumbnailDataUrl: a.thumbnailDataUrl,
+      seenCount: a.seenCount,
+      firstSeenAt: a.firstSeenAt,
+      lastSeenAt: a.lastSeenAt,
+    }));
+  }
+
+  public getKnownCount(): number {
+    return this.knownAnimals.length;
   }
 
   public getIndicators(): FlowIndicators {
@@ -189,6 +243,67 @@ export class UniqueCattleTracker {
     return ids;
   }
 
+  private scoreAgainstAnimal(
+    appearance: Float32Array,
+    aspectRatio: number,
+    candidate: RegisteredAnimal
+  ): { bestSim: number; bestTemplateIdx: number } {
+    let bestSim = 0;
+    let bestTemplateIdx = 0;
+    for (let i = 0; i < candidate.templates.length; i++) {
+      const tmpl = candidate.templates[i];
+      if (!tmpl) continue;
+      const sim = compareAnimalSignatures(
+        appearance,
+        tmpl,
+        aspectRatio,
+        candidate.aspectRatio
+      );
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestTemplateIdx = i;
+      }
+    }
+    return { bestSim, bestTemplateIdx };
+  }
+
+  private recordTemplateObservation(
+    animal: RegisteredAnimal,
+    appearance: Float32Array,
+    aspectRatio: number,
+    score: number,
+    thumbnailDataUrl: string | undefined,
+    timestamp: number
+  ): void {
+    animal.lastSeenAt = timestamp;
+    animal.aspectRatio = animal.aspectRatio * 0.8 + aspectRatio * 0.2;
+
+    if (thumbnailDataUrl && score > animal.bestThumbScore) {
+      animal.thumbnailDataUrl = thumbnailDataUrl;
+      animal.bestThumbScore = score;
+    }
+
+    const { bestSim, bestTemplateIdx } = this.scoreAgainstAnimal(
+      appearance,
+      aspectRatio,
+      animal
+    );
+
+    // Se capturou um ângulo/iluminação diferente da mesma vaca, salva como novo template
+    if (
+      animal.templates.length < MAX_TEMPLATES_PER_ANIMAL &&
+      bestSim < NEW_TEMPLATE_NOVELTY_MAX_SIM
+    ) {
+      animal.templates.push(new Float32Array(appearance));
+    } else if (animal.templates[bestTemplateIdx]) {
+      animal.templates[bestTemplateIdx] = blendSignature(
+        animal.templates[bestTemplateIdx]!,
+        appearance,
+        0.16
+      );
+    }
+  }
+
   private confirmTrackIdentity(
     track: InternalUniqueTrack,
     timestamp: number
@@ -206,30 +321,35 @@ export class UniqueCattleTracker {
     if (track.appearance && this.knownAnimals.length > 0) {
       for (const candidate of this.knownAnimals) {
         if (activeIds.has(candidate.animalId)) continue;
-        if (timestamp - candidate.lastSeenAt > REID_MEMORY_MS) continue;
         if (candidate.category !== track.category) continue;
 
-        const sim = cosineSimilarity(track.appearance, candidate.appearance);
-        const ratioDiff = Math.abs(candidate.aspectRatio - ratio);
-        const combined = sim - Math.min(0.12, ratioDiff * 0.06);
-
-        if (combined > bestSim) {
-          bestSim = combined;
+        const { bestSim: sim } = this.scoreAgainstAnimal(
+          track.appearance,
+          ratio,
+          candidate
+        );
+        if (sim > bestSim) {
+          bestSim = sim;
           bestAnimal = candidate;
         }
       }
     }
 
-    // Caso 1: Re-identificação confirmada (animal já contado antes -> não soma duplicado)
+    // Caso 1: Re-identificação confirmada pela galeria de características -> NÃO conta duas vezes
     if (bestAnimal && bestSim >= REID_MATCH_THRESHOLD) {
-      bestAnimal.lastSeenAt = timestamp;
+      bestAnimal.seenCount += 1;
       bestAnimal.lastCenter = track.center;
       if (track.appearance) {
-        bestAnimal.appearance = blendAppearance(
-          bestAnimal.appearance,
-          track.appearance
+        this.recordTemplateObservation(
+          bestAnimal,
+          track.appearance,
+          ratio,
+          track.score,
+          track.thumbnailDataUrl,
+          timestamp
         );
       }
+
       track.animalId = bestAnimal.animalId;
       track.identityStatus = 'MATCHED';
       track.confirmed = true;
@@ -252,7 +372,7 @@ export class UniqueCattleTracker {
       return event;
     }
 
-    // Caso 2: Similaridade na zona cinzenta em janela curta -> marca incerto sem duplicar
+    // Caso 2: Similaridade na zona cinzenta em janela curta -> sinaliza incerto sem duplicar
     if (
       bestAnimal &&
       bestSim >= REID_UNCERTAIN_THRESHOLD &&
@@ -280,7 +400,7 @@ export class UniqueCattleTracker {
       return event;
     }
 
-    // Caso 3: Novo indivíduo único confirmado (+1 na contagem!)
+    // Caso 3: Novo indivíduo único confirmado -> grava características na galeria e soma +1
     const newId = `BOV-${String(this.nextAnimalNumber++).padStart(3, '0')}`;
     track.animalId = newId;
     track.identityStatus = 'NEW';
@@ -296,10 +416,14 @@ export class UniqueCattleTracker {
       this.knownAnimals.push({
         animalId: newId,
         category: track.category,
-        appearance: new Float32Array(track.appearance),
+        templates: [new Float32Array(track.appearance)],
         aspectRatio: ratio,
-        lastCenter: track.center,
+        thumbnailDataUrl: track.thumbnailDataUrl,
+        bestThumbScore: track.thumbnailDataUrl ? track.score : 0,
+        seenCount: 1,
+        firstSeenAt: timestamp,
         lastSeenAt: timestamp,
+        lastCenter: track.center,
       });
     }
 
@@ -330,7 +454,6 @@ export class UniqueCattleTracker {
     const rawVx = (newCenter.x - track.center.x) / step;
     const rawVy = (newCenter.y - track.center.y) / step;
 
-    // Suavização exponencial da velocidade para predição robusta com câmera na mão
     track.vx = track.vx * 0.45 + rawVx * 0.55;
     track.vy = track.vy * 0.45 + rawVy * 0.55;
     track.bbox = det.bbox;
@@ -339,16 +462,19 @@ export class UniqueCattleTracker {
     track.missedFrames = 0;
     track.age += 1;
 
+    if (det.thumbnailDataUrl && det.score >= 0.4) {
+      track.thumbnailDataUrl = det.thumbnailDataUrl;
+    }
+
     if (det.appearance) {
       track.appearance = track.appearance
-        ? blendAppearance(track.appearance, det.appearance, 0.25)
+        ? blendSignature(track.appearance, det.appearance, 0.25)
         : new Float32Array(det.appearance);
     }
 
     track.categoryVotes[det.category] += det.score;
     const nextCategory = getWinningCategory(track.categoryVotes);
 
-    // Se categoria mudou após confirmação de indivíduo único, mantém contagem coerente
     if (
       track.confirmed &&
       track.identityStatus === 'NEW' &&
@@ -366,15 +492,21 @@ export class UniqueCattleTracker {
         (a) => a.animalId === track.animalId
       );
       if (registered) {
-        registered.lastSeenAt = timestamp;
         registered.lastCenter = newCenter;
         registered.category = track.category;
-        if (det.appearance && det.score >= 0.55) {
-          registered.appearance = blendAppearance(
-            registered.appearance,
+        if (det.appearance && det.score >= 0.42) {
+          const w = Math.max(0.01, det.bbox.x2 - det.bbox.x1);
+          const h = Math.max(0.01, det.bbox.y2 - det.bbox.y1);
+          this.recordTemplateObservation(
+            registered,
             det.appearance,
-            0.15
+            w / h,
+            det.score,
+            det.thumbnailDataUrl,
+            timestamp
           );
+        } else {
+          registered.lastSeenAt = timestamp;
         }
       }
     }
@@ -436,12 +568,12 @@ export class UniqueCattleTracker {
         const proximity = Math.max(0, 1 - dist / 0.4);
         const appSim =
           track.appearance && det.appearance
-            ? cosineSimilarity(track.appearance, det.appearance)
+            ? compareAnimalSignatures(track.appearance, det.appearance)
             : 0.5;
 
         const affinity = Math.max(
           iou,
-          iou * 0.45 + proximity * 0.35 + appSim * 0.2
+          iou * 0.42 + proximity * 0.34 + appSim * 0.24
         );
 
         if (affinity >= STAGE1_MIN_AFFINITY) {
@@ -464,7 +596,7 @@ export class UniqueCattleTracker {
       this.applyMatchedDetection(track, det, timestamp);
     }
 
-    // Estágio 2 (ByteTrack): recupera tracks já existentes usando detecções de confiança média/baixa
+    // Estágio 2 (ByteTrack): recupera tracks existentes usando detecções de confiança média/baixa
     if (lowDets.length > 0) {
       const matchedLow = new Set<number>();
       const stage2Pairs: Array<{
@@ -511,7 +643,7 @@ export class UniqueCattleTracker {
       }
     }
 
-    // Incrementa missedFrames e descarta tracks antigos
+    // Incrementa missedFrames e descarta tracks antigos (mas mantém características em knownAnimals!)
     const surviving: InternalUniqueTrack[] = [];
     for (let tIdx = 0; tIdx < this.tracks.length; tIdx++) {
       const track = this.tracks[tIdx];
@@ -527,7 +659,7 @@ export class UniqueCattleTracker {
     }
     this.tracks = surviving;
 
-    // Cria novos tracks apenas para detecções de alta confiança não associadas
+    // Cria novos tracks para detecções de alta confiança não associadas
     for (let dIdx = 0; dIdx < highDets.length; dIdx++) {
       if (matchedHigh.has(dIdx)) continue;
       const det = highDets[dIdx];
@@ -553,6 +685,7 @@ export class UniqueCattleTracker {
         appearance: det.appearance
           ? new Float32Array(det.appearance)
           : undefined,
+        thumbnailDataUrl: det.thumbnailDataUrl,
         categoryVotes: votes,
         category: det.category,
         missedFrames: 0,
@@ -574,7 +707,6 @@ export class UniqueCattleTracker {
       }
     }
 
-    // Ocupação = bovinos atualmente visíveis no quadro
     this.indicators.occupancy = this.tracks.filter(
       (t) => t.missedFrames === 0
     ).length;
@@ -584,6 +716,7 @@ export class UniqueCattleTracker {
       newEvents,
       indicators: this.getIndicators(),
       reidMatches: this.reidMatches,
+      recordedProfilesCount: this.knownAnimals.length,
     };
   }
 

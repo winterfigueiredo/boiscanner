@@ -55,6 +55,7 @@ export interface Detection {
   score: number;
   classIndex: number;
   appearance?: Float32Array;
+  thumbnailDataUrl?: string;
 }
 
 export type LineOrientation = 'HORIZONTAL' | 'VERTICAL';
@@ -204,6 +205,7 @@ export interface CountSession {
   countingLineConfig?: CountingLineConfig;
   events: CrossingEvent[];
   stabilizationHistory: StabilizationStatusRecord[];
+  recordedAnimals?: AnimalProfile[];
   modelName: string;
   snapshotDataUrl?: string;
 }
@@ -216,6 +218,26 @@ export interface DatasetSample {
   dataUrl: string;
   width: number;
   height: number;
+}
+
+/**
+ * Perfil persistente de cada animal identificado (características biométricas/visuais
+ * gravadas para impedir dupla contagem na mesma sessão ou entre sessões).
+ */
+export interface AnimalProfile {
+  animalId: string;
+  name?: string;
+  brand?: string;
+  purchaseDate?: string;
+  affiliationId?: string;
+  category: CattleCategory;
+  /** Galeria multi-ângulo de vetores de características (64-dim) */
+  templates: number[][];
+  aspectRatio: number;
+  thumbnailDataUrl?: string;
+  seenCount: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
 }
 
 export const MAX_ONNX_FILE_BYTES = 80 * 1024 * 1024;

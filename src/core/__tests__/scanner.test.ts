@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { LineCrossingTracker } from '../lineTracker';
 import { MotionStabilizer } from '../motionStabilizer';
 import { UniqueCattleTracker } from '../uniqueTracker';
+import {
+  ANIMAL_FEATURE_DIM,
+  compareAnimalSignatures,
+  extractAnimalSignature,
+} from '../animalSignature';
 import { computeMediaViewport } from '../canvasOverlay';
 import { parseYoloOutput, computeIoU } from '../yoloPostprocess';
 import {
@@ -314,6 +319,73 @@ describe('UniqueCattleTracker — ByteTrack + Re-ID sem estabilização', () => 
     expect(returned.indicators.uniqueConfirmed).toBe(2);
     expect(returned.reidMatches).toBe(1);
     expect(returned.tracks[0]?.identityStatus).toBe('MATCHED');
+
+    // Exporta características gravadas e carrega em uma nova sessão -> mesma vaca não conta duas vezes
+    const saved = tracker.exportProfiles();
+    expect(saved).toHaveLength(2);
+
+    const nextSession = new UniqueCattleTracker();
+    nextSession.reset('sess_uniq_3', saved);
+    const seenAgain = nextSession.update(
+      [makeDet(0.45, 0.48, 0.88, 2, 'vaca')],
+      9000
+    );
+    expect(seenAgain.indicators.uniqueConfirmed).toBe(0);
+    expect(seenAgain.reidMatches).toBe(1);
+    expect(seenAgain.tracks[0]?.identityStatus).toBe('MATCHED');
+  });
+
+  it('extrai 64 características resistentes à variação de luz e distingue pelagens diferentes', () => {
+    const size = 100;
+    const makeImage = (r: number, g: number, b: number, topDark = false) => {
+      const rgba = new Uint8ClampedArray(size * size * 4);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const idx = (y * size + x) * 4;
+          const mult = topDark && y < size / 2 ? 0.35 : 1;
+          rgba[idx] = Math.min(255, Math.round(r * mult));
+          rgba[idx + 1] = Math.min(255, Math.round(g * mult));
+          rgba[idx + 2] = Math.min(255, Math.round(b * mult));
+          rgba[idx + 3] = 255;
+        }
+      }
+      return rgba;
+    };
+    const transform = {
+      inputSize: size,
+      scale: 1,
+      padX: 0,
+      padY: 0,
+      origWidth: size,
+      origHeight: size,
+    };
+    const box = { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 };
+
+    // Mesma vaca marrom sob sol forte vs sombra
+    const cowSun = extractAnimalSignature(makeImage(180, 100, 60), transform, box);
+    const cowShade = extractAnimalSignature(makeImage(120, 68, 42), transform, box);
+    // Outra vaca malhada (dorso escuro + branco embaixo)
+    const cowSpotted = extractAnimalSignature(
+      makeImage(225, 225, 230, true),
+      transform,
+      box
+    );
+
+    expect(cowSun.features).toHaveLength(ANIMAL_FEATURE_DIM);
+    const sameCowSim = compareAnimalSignatures(
+      cowSun.features,
+      cowShade.features,
+      cowSun.aspectRatio,
+      cowShade.aspectRatio
+    );
+    const diffCowSim = compareAnimalSignatures(
+      cowSun.features,
+      cowSpotted.features,
+      cowSun.aspectRatio,
+      cowSpotted.aspectRatio
+    );
+    expect(sameCowSim).toBeGreaterThan(0.9);
+    expect(sameCowSim).toBeGreaterThan(diffCowSim + 0.1);
   });
 });
 

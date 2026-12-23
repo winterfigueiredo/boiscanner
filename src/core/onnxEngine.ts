@@ -11,6 +11,7 @@ import {
   parseYoloOutput,
   type LetterboxTransform,
 } from './yoloPostprocess';
+import { extractAnimalSignature } from './animalSignature';
 
 export interface InferenceResult {
   detections: Detection[];
@@ -28,6 +29,8 @@ export class YoloOnnxEngine {
 
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private offscreenCtx: CanvasRenderingContext2D | null = null;
+  private thumbCanvas: HTMLCanvasElement | null = null;
+  private thumbCtx: CanvasRenderingContext2D | null = null;
   private tensorBuffer: Float32Array | null = null;
 
   constructor() {
@@ -228,80 +231,67 @@ export class YoloOnnxEngine {
   }
 
   /**
-   * Extrai assinatura espacial de cor em 3 faixas verticais (3 × 12 = 36 bins RGB:
-   * dorso, costela e membros) para Re-ID robusta de indivíduos únicos sem estabilização.
+   * Gera miniatura JPEG compacta (96×72) do animal detectado para registro visual
+   * junto às características biométricas/visuais gravadas.
    */
-  private extractAppearance(
-    rgba: Uint8ClampedArray,
+  private cropThumbnail(
     transform: LetterboxTransform,
     bbox: BBox
-  ): Float32Array {
-    const hist = new Float32Array(36);
-    const size = transform.inputSize;
+  ): string | undefined {
+    if (!this.offscreenCanvas) return undefined;
+    if (!this.thumbCanvas || !this.thumbCtx) {
+      const tc = document.createElement('canvas');
+      tc.width = 96;
+      tc.height = 72;
+      this.thumbCanvas = tc;
+      this.thumbCtx = tc.getContext('2d');
+    }
+    const ctx = this.thumbCtx;
+    if (!ctx || !this.thumbCanvas) return undefined;
 
+    const size = transform.inputSize;
     const x1 = Math.max(
       0,
       Math.min(
-        size - 1,
+        size - 2,
         Math.round(bbox.x1 * transform.origWidth * transform.scale + transform.padX)
-      )
-    );
-    const x2 = Math.max(
-      x1 + 1,
-      Math.min(
-        size,
-        Math.round(bbox.x2 * transform.origWidth * transform.scale + transform.padX)
       )
     );
     const y1 = Math.max(
       0,
       Math.min(
-        size - 1,
+        size - 2,
         Math.round(bbox.y1 * transform.origHeight * transform.scale + transform.padY)
       )
     );
+    const x2 = Math.max(
+      x1 + 2,
+      Math.min(
+        size,
+        Math.round(bbox.x2 * transform.origWidth * transform.scale + transform.padX)
+      )
+    );
     const y2 = Math.max(
-      y1 + 1,
+      y1 + 2,
       Math.min(
         size,
         Math.round(bbox.y2 * transform.origHeight * transform.scale + transform.padY)
       )
     );
 
-    const boxH = Math.max(1, y2 - y1);
-    const stepX = Math.max(1, Math.floor((x2 - x1) / 8));
-    const stepY = Math.max(1, Math.floor(boxH / 9));
-    const bandSamples = [0, 0, 0];
-
-    for (let y = y1; y < y2; y += stepY) {
-      const band = Math.min(2, Math.floor(((y - y1) * 3) / boxH));
-      const bandOffset = band * 12;
-      for (let x = x1; x < x2; x += stepX) {
-        const idx = (y * size + x) * 4;
-        const r = rgba[idx] ?? 0;
-        const g = rgba[idx + 1] ?? 0;
-        const b = rgba[idx + 2] ?? 0;
-        const rBin = bandOffset + Math.min(3, r >> 6);
-        const gBin = bandOffset + 4 + Math.min(3, g >> 6);
-        const bBin = bandOffset + 8 + Math.min(3, b >> 6);
-        hist[rBin] = (hist[rBin] ?? 0) + 1;
-        hist[gBin] = (hist[gBin] ?? 0) + 1;
-        hist[bBin] = (hist[bBin] ?? 0) + 1;
-        bandSamples[band] = (bandSamples[band] ?? 0) + 1;
-      }
-    }
-
-    for (let band = 0; band < 3; band++) {
-      const samples = bandSamples[band] ?? 0;
-      if (samples > 0) {
-        const inv = 1 / samples;
-        const base = band * 12;
-        for (let i = 0; i < 12; i++) {
-          hist[base + i] = (hist[base + i] ?? 0) * inv;
-        }
-      }
-    }
-    return hist;
+    ctx.clearRect(0, 0, 96, 72);
+    ctx.drawImage(
+      this.offscreenCanvas,
+      x1,
+      y1,
+      x2 - x1,
+      y2 - y1,
+      0,
+      0,
+      96,
+      72
+    );
+    return this.thumbCanvas.toDataURL('image/jpeg', 0.65);
   }
 
   public async detect(
@@ -343,7 +333,9 @@ export class YoloOnnxEngine {
     );
 
     for (const det of detections) {
-      det.appearance = this.extractAppearance(pre.rgba, pre.transform, det.bbox);
+      const sig = extractAnimalSignature(pre.rgba, pre.transform, det.bbox);
+      det.appearance = sig.features;
+      det.thumbnailDataUrl = this.cropThumbnail(pre.transform, det.bbox);
     }
 
     return {

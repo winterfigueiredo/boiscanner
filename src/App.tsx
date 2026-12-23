@@ -8,18 +8,22 @@ import { SessionHistoryView } from './components/SessionHistoryView';
 import { ModelDatasetView } from './components/ModelDatasetView';
 import { YoloOnnxEngine } from './core/onnxEngine';
 import {
+  clearAnimalProfiles,
   clearStoredModel,
   deleteDatasetSample,
   deleteSession,
+  listAnimalProfiles,
   listDatasetSamples,
   listSessions,
   loadStoredModel,
+  saveAnimalProfiles,
   saveDatasetSample,
   saveSession,
   saveStoredModel,
 } from './storage/localDb';
 import {
   createDefaultLineConfig,
+  type AnimalProfile,
   type CountSession,
   type CountingLineConfig,
   type DatasetSample,
@@ -52,6 +56,7 @@ export function App() {
     null
   );
   const [datasetSamples, setDatasetSamples] = useState<DatasetSample[]>([]);
+  const [animalProfiles, setAnimalProfiles] = useState<AnimalProfile[]>([]);
 
   const loadDefaultOrStoredModel = useCallback(async () => {
     setIsLoadingModel(true);
@@ -101,13 +106,15 @@ export function App() {
     let cancelled = false;
     const hydrate = async () => {
       try {
-        const [savedSessions, savedDataset] = await Promise.all([
+        const [savedSessions, savedDataset, savedAnimals] = await Promise.all([
           listSessions(),
           listDatasetSamples(),
+          listAnimalProfiles(),
         ]);
         if (!cancelled) {
           setSessions(savedSessions);
           setDatasetSamples(savedDataset);
+          setAnimalProfiles(savedAnimals);
         }
       } catch {
         // IndexedDB indisponível
@@ -124,9 +131,30 @@ export function App() {
 
   const handleFinishSession = useCallback(async (session: CountSession) => {
     await saveSession(session);
+    if (session.recordedAnimals && session.recordedAnimals.length > 0) {
+      await saveAnimalProfiles(session.recordedAnimals);
+      const updated = await listAnimalProfiles().catch(
+        () => session.recordedAnimals ?? []
+      );
+      setAnimalProfiles(updated);
+    }
     setSessions((prev) => [session, ...prev]);
     setSelectedSession(session);
     setScreen('results');
+  }, []);
+
+  const handleSaveAnimalProfiles = useCallback(
+    async (profiles: AnimalProfile[]) => {
+      await saveAnimalProfiles(profiles);
+      const updated = await listAnimalProfiles().catch(() => profiles);
+      setAnimalProfiles(updated);
+    },
+    []
+  );
+
+  const handleClearAnimalProfiles = useCallback(async () => {
+    await clearAnimalProfiles();
+    setAnimalProfiles([]);
   }, []);
 
   const handleDeleteSession = useCallback(async (id: string) => {
@@ -177,7 +205,10 @@ export function App() {
         modelMeta={modelMeta}
         isLoadingModel={isLoadingModel}
         modelError={modelError}
+        savedProfiles={animalProfiles}
         onRetryLoadModel={() => void loadDefaultOrStoredModel()}
+        onSaveProfiles={handleSaveAnimalProfiles}
+        onClearSavedProfiles={handleClearAnimalProfiles}
         onBackToDashboard={() => setScreen('dashboard')}
         onFinishSession={handleFinishSession}
         onDatasetCaptured={handleDatasetCaptured}
