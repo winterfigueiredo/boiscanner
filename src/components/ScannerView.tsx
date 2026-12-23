@@ -15,7 +15,6 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Pin,
 } from 'lucide-react';
 import {
@@ -138,8 +137,6 @@ export function ScannerView({
   confidenceRef.current = confidence;
   const lineConfigRef = useRef(lineConfig);
   lineConfigRef.current = lineConfig;
-  const sourceRef = useRef(source);
-  sourceRef.current = source;
   const cameraMotionRef = useRef(cameraMotion);
   cameraMotionRef.current = cameraMotion;
   const isDraggingRef = useRef(isDraggingLine);
@@ -301,19 +298,12 @@ export function ScannerView({
         canvas.height = h;
       }
 
-      const activeSource = sourceRef.current;
-      const mediaEl =
-        activeSource === 'demo'
-          ? null
-          : video && video.readyState >= 2
-            ? video
-            : null;
-
-      if (activeSource !== 'demo' && !mediaEl) return;
+      const mediaEl = video && video.readyState >= 2 ? video : null;
+      if (!mediaEl) return;
 
       isInferringRef.current = true;
       void engine
-        .detect(mediaEl, confidenceRef.current, 'porteira')
+        .detect(mediaEl, confidenceRef.current)
         .then((res) => {
           if (cancelled) return;
 
@@ -532,7 +522,6 @@ export function ScannerView({
     sessionIdRef.current = `sess_${Date.now()}`;
     trackerRef.current.reset(sessionIdRef.current);
     stabilizerRef.current.reset(sessionIdRef.current);
-    engine.resetSimulation();
     setPasturePins([]);
     setPastureImageUrl(null);
     setIndicators(createEmptyIndicators());
@@ -583,11 +572,11 @@ export function ScannerView({
   };
 
   const runPastureDetectionOnElement = async (
-    el: HTMLImageElement | HTMLVideoElement | null
+    el: HTMLImageElement | HTMLVideoElement
   ) => {
     setIsAnalyzingSnapshot(true);
     try {
-      const res = await engine.detect(el, confidence, 'pasto');
+      const res = await engine.detect(el, confidence);
       const pins: PasturePin[] = res.detections.map((det, idx) => ({
         id: `ai_${Date.now()}_${idx}`,
         x: (det.bbox.x1 + det.bbox.x2) / 2,
@@ -607,12 +596,6 @@ export function ScannerView({
   };
 
   const handlePastureSnapshotFromCamera = async () => {
-    if (source === 'demo') {
-      setPastureImageUrl(null);
-      await runPastureDetectionOnElement(null);
-      return;
-    }
-
     if (!cameraReady) {
       const ok = await startCamera();
       if (!ok) return;
@@ -774,7 +757,6 @@ export function ScannerView({
 
   const showEmptyOverlay =
     !cameraError &&
-    source !== 'demo' &&
     !(mode === 'pasto' && pastureImageUrl) &&
     !cameraReady &&
     !videoLoaded;
@@ -1001,19 +983,9 @@ export function ScannerView({
             ref={videoRef}
             playsInline
             muted
-            className={`h-full w-full object-cover ${
-              source === 'demo' ? 'opacity-20' : 'opacity-100'
-            }`}
+            className="h-full w-full object-cover"
           />
         )}
-
-        {source === 'demo' && !pastureImageUrl ? (
-          <div className="pointer-events-none absolute inset-0 flex items-end justify-center bg-[radial-gradient(circle_at_center,_rgba(34,197,94,0.12),_rgba(9,13,12,0.96))] pb-3">
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[10px] font-semibold text-emerald-300">
-              DEMO INTERATIVA — ARRASTE A LINHA VERDE COM O DEDO OU MOUSE
-            </span>
-          </div>
-        ) : null}
 
         <canvas
           ref={canvasRef}
@@ -1097,24 +1069,6 @@ export function ScannerView({
                   </>
                 )}
               </label>
-
-              <button
-                type="button"
-                onClick={() => {
-                  stopCameraStream();
-                  setSource('demo');
-                  engine.resetSimulation();
-                  if (mode === 'porteira') {
-                    setIsRunning(true);
-                  } else {
-                    void handlePastureSnapshotFromCamera();
-                  }
-                }}
-                className="flex min-h-[46px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 text-sm font-bold text-emerald-300"
-              >
-                <Sparkles className="h-4 w-4" />
-                Testar Demo
-              </button>
             </div>
           </div>
         ) : null}
@@ -1137,17 +1091,6 @@ export function ScannerView({
                   className="hidden"
                 />
               </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setCameraError(null);
-                  setSource('demo');
-                  if (mode === 'porteira') setIsRunning(true);
-                }}
-                className="min-h-[44px] rounded-xl bg-emerald-500 px-4 text-xs font-bold text-zinc-950"
-              >
-                Testar Demo
-              </button>
             </div>
           </div>
         ) : null}
@@ -1160,7 +1103,7 @@ export function ScannerView({
       </div>
 
       {/* Troca rápida de fonte */}
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           onClick={() => {
@@ -1209,29 +1152,6 @@ export function ScannerView({
             </>
           )}
         </label>
-
-        <button
-          type="button"
-          onClick={() => {
-            stopCameraStream();
-            setCameraError(null);
-            setSource('demo');
-            engine.resetSimulation();
-            if (mode === 'porteira') {
-              setIsRunning(true);
-            } else {
-              void handlePastureSnapshotFromCamera();
-            }
-          }}
-          className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold ${
-            source === 'demo'
-              ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-              : 'border-zinc-800 bg-zinc-900 text-zinc-300'
-          }`}
-        >
-          <Sparkles className="h-4 w-4" />
-          Demo
-        </button>
       </div>
 
       {/* Ações primárias (Thumb Zone) */}

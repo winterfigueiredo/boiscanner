@@ -17,17 +17,6 @@ export interface InferenceResult {
   latencyMs: number;
 }
 
-interface SimulatedAnimal {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  vx: number;
-  vy: number;
-  category: CattleCategory;
-  signature: Float32Array;
-}
-
 export class YoloOnnxEngine {
   private ort: typeof OrtTypes | null = null;
   private session: OrtTypes.InferenceSession | null = null;
@@ -41,21 +30,17 @@ export class YoloOnnxEngine {
   private offscreenCtx: CanvasRenderingContext2D | null = null;
   private tensorBuffer: Float32Array | null = null;
 
-  private simAnimals: SimulatedAnimal[] = [];
-  private simLastTime = 0;
-
   constructor() {
     this.metadata = {
-      id: 'simulator',
-      name: 'Simulador de Validação',
+      id: 'unloaded',
+      name: 'Carregando modelo...',
       sizeBytes: 0,
       inputSize: 640,
-      profile: 'simulator',
-      classes: ['bezerro', 'vaca', 'boi'],
-      backend: 'simulator',
-      loadedAt: Date.now(),
+      profile: 'unloaded',
+      classes: [],
+      backend: 'none',
+      loadedAt: 0,
     };
-    this.resetSimulation();
   }
 
   public getMetadata(): ModelMetadata {
@@ -63,7 +48,7 @@ export class YoloOnnxEngine {
   }
 
   public isRealModelLoaded(): boolean {
-    return this.session !== null && this.metadata.profile !== 'simulator';
+    return this.session !== null && this.metadata.profile !== 'unloaded';
   }
 
   public setClassMapping(mapping: readonly CattleCategory[]): void {
@@ -75,55 +60,18 @@ export class YoloOnnxEngine {
     }
   }
 
-  public resetSimulation(): void {
-    this.simLastTime = performance.now();
-    this.simAnimals = [
-      {
-        x: 0.22,
-        y: 0.14,
-        w: 0.18,
-        h: 0.15,
-        vx: 0.008,
-        vy: 0.11,
-        category: 'vaca',
-        signature: new Float32Array([0.8, 0.2, 0.1, 0.7, 0.2, 0.1, 0.6, 0.3, 0.1, 0.2, 0.1, 0.1]),
-      },
-      {
-        x: 0.54,
-        y: 0.04,
-        w: 0.13,
-        h: 0.11,
-        vx: -0.004,
-        vy: 0.13,
-        category: 'bezerro',
-        signature: new Float32Array([0.2, 0.7, 0.1, 0.2, 0.6, 0.2, 0.2, 0.5, 0.3, 0.1, 0.3, 0.2]),
-      },
-      {
-        x: 0.72,
-        y: -0.14,
-        w: 0.21,
-        h: 0.17,
-        vx: -0.008,
-        vy: 0.095,
-        category: 'boi',
-        signature: new Float32Array([0.1, 0.2, 0.8, 0.1, 0.2, 0.7, 0.1, 0.1, 0.6, 0.2, 0.2, 0.5]),
-      },
-    ];
-  }
-
-  public unloadToSimulator(): ModelMetadata {
+  public unload(): ModelMetadata {
     this.session = null;
     this.metadata = {
-      id: 'simulator',
-      name: 'Simulador de Validação',
+      id: 'unloaded',
+      name: 'Modelo não carregado',
       sizeBytes: 0,
       inputSize: 640,
-      profile: 'simulator',
-      classes: ['bezerro', 'vaca', 'boi'],
-      backend: 'simulator',
-      loadedAt: Date.now(),
+      profile: 'unloaded',
+      classes: [],
+      backend: 'none',
+      loadedAt: 0,
     };
-    this.resetSimulation();
     return this.getMetadata();
   }
 
@@ -291,7 +239,6 @@ export class YoloOnnxEngine {
     const hist = new Float32Array(36);
     const size = transform.inputSize;
 
-    // Converte bbox normalizada [0..1] para coordenadas do canvas letterbox
     const x1 = Math.max(
       0,
       Math.min(
@@ -359,17 +306,11 @@ export class YoloOnnxEngine {
 
   public async detect(
     source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | null,
-    confidenceThreshold: number,
-    mode: 'porteira' | 'pasto' = 'porteira'
+    confidenceThreshold: number
   ): Promise<InferenceResult> {
     const start = performance.now();
 
-    // Modo Demo explícito (source === null) usa simulação; câmera/vídeo/foto reais aguardam o modelo ONNX carregar
-    if (!source) {
-      return this.runSimulation(mode, start);
-    }
-
-    if (!this.session || !this.ort) {
+    if (!source || !this.session || !this.ort) {
       return { detections: [], latencyMs: performance.now() - start };
     }
 
@@ -408,97 +349,6 @@ export class YoloOnnxEngine {
     return {
       detections,
       latencyMs: performance.now() - start,
-    };
-  }
-
-  private runSimulation(
-    mode: 'porteira' | 'pasto',
-    startMs: number
-  ): InferenceResult {
-    if (mode === 'pasto') {
-      const pastureMock: Detection[] = [
-        {
-          bbox: { x1: 0.12, y1: 0.44, x2: 0.27, y2: 0.62 },
-          category: 'vaca',
-          rawLabel: 'vaca (sim)',
-          score: 0.91,
-          classIndex: 1,
-        },
-        {
-          bbox: { x1: 0.3, y1: 0.51, x2: 0.41, y2: 0.65 },
-          category: 'bezerro',
-          rawLabel: 'bezerro (sim)',
-          score: 0.87,
-          classIndex: 0,
-        },
-        {
-          bbox: { x1: 0.54, y1: 0.39, x2: 0.74, y2: 0.6 },
-          category: 'boi',
-          rawLabel: 'boi (sim)',
-          score: 0.94,
-          classIndex: 2,
-        },
-        {
-          bbox: { x1: 0.75, y1: 0.48, x2: 0.9, y2: 0.66 },
-          category: 'vaca',
-          rawLabel: 'vaca (sim)',
-          score: 0.86,
-          classIndex: 1,
-        },
-      ];
-      return { detections: pastureMock, latencyMs: performance.now() - startMs };
-    }
-
-    const now = performance.now();
-    const dt = Math.min(0.12, Math.max(0.016, (now - this.simLastTime) / 1000));
-    this.simLastTime = now;
-
-    const categories: readonly CattleCategory[] = ['bezerro', 'vaca', 'boi'];
-    const detections: Detection[] = [];
-
-    for (const animal of this.simAnimals) {
-      animal.x += animal.vx * dt;
-      animal.y += animal.vy * dt;
-
-      if (animal.y > 1.04) {
-        animal.y = -0.14;
-        animal.x = 0.15 + Math.random() * 0.6;
-        animal.category =
-          categories[Math.floor(Math.random() * categories.length)] ?? 'vaca';
-        animal.signature = new Float32Array(
-          Array.from({ length: 12 }, () => Math.random())
-        );
-      }
-
-      if (animal.x < 0.08 || animal.x + animal.w > 0.92) {
-        animal.vx *= -1;
-      }
-
-      if (animal.y + animal.h > 0.05 && animal.y < 0.95) {
-        detections.push({
-          bbox: {
-            x1: Math.max(0.02, animal.x),
-            y1: Math.max(0.02, animal.y),
-            x2: Math.min(0.98, animal.x + animal.w),
-            y2: Math.min(0.98, animal.y + animal.h),
-          },
-          category: animal.category,
-          rawLabel: `${animal.category} (sim)`,
-          score: 0.89,
-          classIndex:
-            animal.category === 'bezerro'
-              ? 0
-              : animal.category === 'vaca'
-                ? 1
-                : 2,
-          appearance: animal.signature,
-        });
-      }
-    }
-
-    return {
-      detections,
-      latencyMs: performance.now() - startMs,
     };
   }
 }

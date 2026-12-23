@@ -52,16 +52,17 @@ export function ResultsPanelView({
   const highConfCount = session.events.filter((e) => e.confidence >= 0.7).length;
   const avgConfidencePct =
     session.events.length > 0
-      ? (
+      ? `${(
           (session.events.reduce((acc, e) => acc + e.confidence, 0) /
             session.events.length) *
           100
         )
           .toFixed(1)
-          .replace('.', ',')
-      : '96,5';
+          .replace('.', ',')}%`
+      : '—';
   const suspendedCount =
     session.stabilizationHistory?.filter((s) => s.status !== 'GOOD').length ?? 0;
+  const hasVirtualLineFlow = Boolean(session.countingLineConfig);
 
   const handleShare = async () => {
     const text = formatSessionShareText(session);
@@ -159,44 +160,54 @@ export function ResultsPanelView({
           </article>
         </section>
 
-        {/* Bidirectional Flow + Categorias */}
+        {/* Categorias (+ Fluxo bidirecional apenas se sessão usou linha virtual) */}
         <section
-          aria-label="Fluxo bidirecional"
+          aria-label="Contagem por categoria"
           className="flex flex-col gap-3 rounded-[16px] border border-light-outline-variant bg-light-surface-container-lowest p-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="font-headline text-[16px] font-bold text-light-on-surface">
-              Fluxo na linha virtual
+              {hasVirtualLineFlow
+                ? 'Fluxo na linha virtual'
+                : 'Contagem por categoria'}
             </h2>
             <span className="font-mono text-[12px] font-semibold tabular-nums text-light-on-surface-variant">
               {formatDuration(session.startedAt, session.endedAt)}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1 rounded-[12px] border border-light-outline-variant bg-light-secondary-container/40 p-3">
-              <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-light-on-surface-variant">
-                <ArrowUp className="h-4 w-4 text-light-secondary" />
-                Entradas
-              </span>
-              <span className="font-headline text-[28px] font-bold leading-[34px] tabular-nums text-light-secondary">
-                +{entries}
-              </span>
-            </div>
+          {hasVirtualLineFlow ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1 rounded-[12px] border border-light-outline-variant bg-light-secondary-container/40 p-3">
+                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-light-on-surface-variant">
+                  <ArrowUp className="h-4 w-4 text-light-secondary" />
+                  Entradas
+                </span>
+                <span className="font-headline text-[28px] font-bold leading-[34px] tabular-nums text-light-secondary">
+                  +{entries}
+                </span>
+              </div>
 
-            <div className="flex flex-col gap-1 rounded-[12px] border border-light-outline-variant bg-light-tertiary-container/50 p-3">
-              <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-light-on-surface-variant">
-                <ArrowDown className="h-4 w-4 text-light-tertiary" />
-                Saídas
-              </span>
-              <span className="font-headline text-[28px] font-bold leading-[34px] tabular-nums text-light-tertiary">
-                -{exits}
-              </span>
+              <div className="flex flex-col gap-1 rounded-[12px] border border-light-outline-variant bg-light-tertiary-container/50 p-3">
+                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-light-on-surface-variant">
+                  <ArrowDown className="h-4 w-4 text-light-tertiary" />
+                  Saídas
+                </span>
+                <span className="font-headline text-[28px] font-bold leading-[34px] tabular-nums text-light-tertiary">
+                  -{exits}
+                </span>
+              </div>
             </div>
-          </div>
+          ) : null}
 
           {/* Categorias Bezerro / Vaca / Boi */}
-          <div className="grid grid-cols-3 gap-2 border-t border-light-outline-variant pt-3 text-center">
+          <div
+            className={`grid grid-cols-3 gap-2 text-center ${
+              hasVirtualLineFlow
+                ? 'border-t border-light-outline-variant pt-3'
+                : ''
+            }`}
+          >
             <div className="rounded-[10px] bg-light-surface-container-low py-2">
               <span className="block text-[11px] font-semibold text-light-on-surface-variant">
                 {CATEGORY_META.bezerro.plural}
@@ -234,7 +245,7 @@ export function ResultsPanelView({
               Confiabilidade da sessão
             </h2>
             <span className="rounded-full bg-light-secondary-container px-3 py-1 font-mono text-[13px] font-semibold tabular-nums text-light-on-secondary-container">
-              {avgConfidencePct}%
+              {avgConfidencePct}
             </span>
           </div>
 

@@ -18,6 +18,7 @@ import {
 
 interface ModelDatasetViewProps {
   modelMeta: ModelMetadata;
+  isCustomModel: boolean;
   isLoadingModel: boolean;
   onUploadOnnx: (file: File) => Promise<void>;
   onResetModel: () => Promise<void>;
@@ -54,6 +55,7 @@ function formatMb(bytes: number): string {
 
 export function ModelDatasetView({
   modelMeta,
+  isCustomModel,
   isLoadingModel,
   onUploadOnnx,
   onResetModel,
@@ -155,7 +157,9 @@ export function ModelDatasetView({
             <div>
               <dt className="text-light-on-surface-variant">Classes</dt>
               <dd className="truncate font-semibold text-light-secondary">
-                {modelMeta.classes.join(', ')}
+                {modelMeta.classes.length > 0
+                  ? modelMeta.classes.join(', ')
+                  : '—'}
               </dd>
             </div>
           </dl>
@@ -165,11 +169,20 @@ export function ModelDatasetView({
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               Modelo 3 classes ativo offline (Bezerro, Vaca e Boi).
             </div>
+          ) : modelMeta.profile === 'unloaded' ? (
+            <div className="flex items-start gap-2 rounded-[12px] bg-warning-container p-3 text-[12px] font-semibold text-on-warning-container">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {isLoadingModel
+                  ? 'Baixando e inicializando YOLO11n COCO no navegador...'
+                  : 'Nenhum modelo carregado no momento.'}
+              </span>
+            </div>
           ) : (
             <div className="flex items-start gap-2 rounded-[12px] bg-warning-container p-3 text-[12px] font-semibold text-on-warning-container">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                YOLO11n padrão ativo (detecta bovinos). Suba seu{' '}
+                YOLO11n padrão ativo (detecta vacas/bovinos). Suba seu{' '}
                 <code>best.onnx</code> treinado para separar bezerro, vaca e
                 boi.
               </span>
@@ -199,7 +212,7 @@ export function ModelDatasetView({
               />
             </label>
 
-            {modelMeta.profile !== 'simulator' ? (
+            {isCustomModel ? (
               <button
                 type="button"
                 onClick={() => void onResetModel()}
@@ -269,8 +282,8 @@ export function ModelDatasetView({
 
           {datasetSamples.length === 0 ? (
             <p className="text-[13px] text-light-on-surface-variant">
-              Toque em &quot;+Dataset&quot; dentro da Câmera para salvar frames
-              reais da sua fazenda.
+              Abra o menu (⋮) na Câmera e toque em &quot;Salvar frame p/
+              Dataset&quot; para coletar imagens reais da sua fazenda.
             </p>
           ) : (
             <div className="grid grid-cols-2 gap-2">

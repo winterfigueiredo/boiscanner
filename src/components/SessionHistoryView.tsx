@@ -51,7 +51,7 @@ export function SessionHistoryView({
         count++;
       }
     }
-    if (count === 0) return '96,8%';
+    if (count === 0) return '—';
     return `${((sum / count) * 100).toFixed(1).replace('.', ',')}%`;
   })();
 
@@ -197,9 +197,10 @@ export function SessionHistoryView({
               {visibleSessions.map((session) => {
                 const ind = session.indicators;
                 const occupancy = ind?.occupancy ?? session.counts.total;
-                const entries = ind?.entries ?? session.counts.total;
-                const exits = ind?.exits ?? 0;
                 const uniques = ind?.uniqueConfirmed ?? session.counts.total;
+                const reidCount = session.events.filter(
+                  (e) => e.identity_status === 'MATCHED'
+                ).length;
                 const uncertain = ind?.uncertainCount ?? 0;
                 const suspensions =
                   session.stabilizationHistory?.filter(
@@ -255,7 +256,15 @@ export function SessionHistoryView({
                     <div className="grid grid-cols-3 gap-2 border-t border-light-outline-variant pt-2.5">
                       <div className="flex flex-col">
                         <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                          Ocupação
+                          Únicos
+                        </span>
+                        <span className="font-headline text-[16px] font-bold tabular-nums text-light-secondary">
+                          {uniques}
+                        </span>
+                      </div>
+                      <div className="flex flex-col">
+                        <span className="text-[12px] font-semibold text-light-on-surface-variant">
+                          Na tela
                         </span>
                         <span className="font-headline text-[16px] font-bold tabular-nums text-light-on-surface">
                           {occupancy}
@@ -263,18 +272,10 @@ export function SessionHistoryView({
                       </div>
                       <div className="flex flex-col">
                         <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                          Fluxo
+                          Re-ID
                         </span>
-                        <span className="font-mono text-[13px] font-semibold tabular-nums text-light-secondary">
-                          +{entries} / -{exits}
-                        </span>
-                      </div>
-                      <div className="flex flex-col">
-                        <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                          Únicos
-                        </span>
-                        <span className="font-headline text-[16px] font-bold tabular-nums text-light-on-surface">
-                          {uniques}
+                        <span className="font-headline text-[16px] font-bold tabular-nums text-light-tertiary">
+                          {reidCount}
                         </span>
                       </div>
                     </div>

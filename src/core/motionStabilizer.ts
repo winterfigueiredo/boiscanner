@@ -84,19 +84,7 @@ export class MotionStabilizer {
     }
 
     if (!source) {
-      // Modo demo sem vídeo real
-      const result: StabilizationFrameResult = {
-        status: 'GOOD',
-        qualityScore: 0.95,
-        reason: 'Ambiente simulado estável',
-        flowAllowed: true,
-        deltaX: 0,
-        deltaY: 0,
-        inliers: 16,
-        consecutiveGoodFrames: REQUIRED_RECOVERY_FRAMES,
-      };
-      this.recordIfChanged(result, timestamp);
-      return result;
+      return this.buildFailure('UNAVAILABLE', 0, 'Fonte de vídeo indisponível', timestamp);
     }
 
     const ctx = this.ensureCanvas();

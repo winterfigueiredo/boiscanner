@@ -166,10 +166,10 @@ export interface FlowIndicators {
 }
 
 export type ScannerMode = 'porteira' | 'pasto';
-export type MediaSourceType = 'camera' | 'video' | 'image' | 'demo';
+export type MediaSourceType = 'camera' | 'video' | 'image';
 
-export type ModelProfile = 'custom-3class' | 'coco-cow' | 'simulator';
-export type InferenceBackend = 'webgpu' | 'wasm' | 'simulator';
+export type ModelProfile = 'custom-3class' | 'coco-cow' | 'unloaded';
+export type InferenceBackend = 'webgpu' | 'wasm' | 'none';
 
 export interface ModelMetadata {
   id: string;

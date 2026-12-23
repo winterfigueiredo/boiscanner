@@ -36,7 +36,7 @@ export function App() {
 
   const [screen, setScreen] = useState<AppScreen>('dashboard');
   const [cameraMode, setCameraMode] = useState<ScannerMode>('porteira');
-  const [lotName, setLotName] = useState('Curral Norte · Porteira A');
+  const [lotName, setLotName] = useState('');
   const [lineConfig, setLineConfig] = useState<CountingLineConfig>(() =>
     createDefaultLineConfig(`sess_${Date.now()}`)
   );
@@ -44,6 +44,7 @@ export function App() {
   const [modelMeta, setModelMeta] = useState<ModelMetadata>(() =>
     engine.getMetadata()
   );
+  const [isCustomModel, setIsCustomModel] = useState(false);
   const [isLoadingModel, setIsLoadingModel] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<CountSession[]>([]);
@@ -63,6 +64,7 @@ export function App() {
           storedModel.name
         );
         setModelMeta(meta);
+        setIsCustomModel(true);
         return;
       }
 
@@ -80,6 +82,7 @@ export function App() {
             'yolo11n COCO (vacas)'
           );
           setModelMeta(meta);
+          setIsCustomModel(false);
           return;
         }
       }
@@ -150,6 +153,7 @@ export function App() {
         const meta = await engine.loadFromBuffer(buffer, file.name);
         await saveStoredModel(file.name, buffer);
         setModelMeta(meta);
+        setIsCustomModel(true);
       } finally {
         setIsLoadingModel(false);
       }
@@ -159,7 +163,8 @@ export function App() {
 
   const handleResetModel = useCallback(async () => {
     await clearStoredModel();
-    engine.unloadToSimulator();
+    engine.unload();
+    setIsCustomModel(false);
     await loadDefaultOrStoredModel();
   }, [engine, loadDefaultOrStoredModel]);
 
@@ -226,6 +231,7 @@ export function App() {
     return (
       <ModelDatasetView
         modelMeta={modelMeta}
+        isCustomModel={isCustomModel}
         isLoadingModel={isLoadingModel}
         onUploadOnnx={handleUploadOnnx}
         onResetModel={handleResetModel}

@@ -12,7 +12,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Sparkles,
   Square,
   VideoOff,
 } from 'lucide-react';
@@ -114,9 +113,6 @@ export function SmartCameraView({
   const sessionStartRef = useRef<number>(Date.now());
   const isInferringRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
-
-  const sourceRef = useRef(source);
-  sourceRef.current = source;
 
   useWakeLock(isRunning && mode === 'porteira');
 
@@ -223,7 +219,7 @@ export function SmartCameraView({
 
     const video = videoRef.current;
     const viewport: MediaViewport | undefined =
-      source !== 'demo' && video && video.videoWidth > 0 && video.videoHeight > 0
+      video && video.videoWidth > 0 && video.videoHeight > 0
         ? computeMediaViewport(w, h, video.videoWidth, video.videoHeight, 'cover')
         : undefined;
 
@@ -234,7 +230,7 @@ export function SmartCameraView({
       trackerRef.current.getActiveTracks(),
       viewport
     );
-  }, [mode, isRunning, cameraError, source]);
+  }, [mode, isRunning, cameraError]);
 
   // Overlay modo A Pasto
   useEffect(() => {
@@ -302,18 +298,12 @@ export function SmartCameraView({
         canvas.height = h;
       }
 
-      const activeSource = sourceRef.current;
-      const mediaEl =
-        activeSource === 'demo'
-          ? null
-          : video && video.readyState >= 2
-            ? video
-            : null;
-      if (activeSource !== 'demo' && !mediaEl) return;
+      const mediaEl = video && video.readyState >= 2 ? video : null;
+      if (!mediaEl) return;
 
       isInferringRef.current = true;
       void engine
-        .detect(mediaEl, 0.18, 'porteira')
+        .detect(mediaEl, 0.18)
         .then((res) => {
           if (cancelled) return;
           const trackRes = trackerRef.current.update(res.detections);
@@ -321,7 +311,7 @@ export function SmartCameraView({
           const ctx = canvas.getContext('2d');
           if (ctx) {
             const viewport =
-              mediaEl && mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0
+              mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0
                 ? computeMediaViewport(
                     w,
                     h,
@@ -408,9 +398,9 @@ export function SmartCameraView({
   const handleResetCount = () => {
     sessionIdRef.current = `sess_${Date.now()}`;
     trackerRef.current.reset(sessionIdRef.current);
-    engine.resetSimulation();
     setIndicators(createEmptyIndicators());
     setReidMatches(0);
+    setAvgConfidence(null);
     sessionStartRef.current = Date.now();
     showToast('Contagem zerada');
   };
@@ -468,11 +458,11 @@ export function SmartCameraView({
   };
 
   const runPastureDetection = async (
-    el: HTMLImageElement | HTMLVideoElement | null
+    el: HTMLImageElement | HTMLVideoElement
   ) => {
     setIsAnalyzingSnapshot(true);
     try {
-      const res = await engine.detect(el, 0.2, 'pasto');
+      const res = await engine.detect(el, 0.2);
       const pins: PasturePin[] = res.detections.map((det, idx) => ({
         id: `ai_${Date.now()}_${idx}`,
         x: (det.bbox.x1 + det.bbox.x2) / 2,
@@ -524,12 +514,6 @@ export function SmartCameraView({
   };
 
   const handlePastureSnapshot = async () => {
-    if (source === 'demo') {
-      setPastureImageUrl(null);
-      setPastureImageSize(null);
-      await runPastureDetection(null);
-      return;
-    }
     if (!cameraReady) {
       const ok = await startCamera();
       if (!ok) return;
@@ -583,24 +567,6 @@ export function SmartCameraView({
     showToast('Frame salvo no Dataset!');
   };
 
-  const handleStartDemo = () => {
-    setShowToolsMenu(false);
-    stopCameraStream();
-    setCameraError(null);
-    setIsInitializingCamera(false);
-    setSource('demo');
-    sessionIdRef.current = `sess_${Date.now()}`;
-    trackerRef.current.reset(sessionIdRef.current);
-    setIndicators(createEmptyIndicators());
-    setReidMatches(0);
-    engine.resetSimulation();
-    if (mode === 'porteira') {
-      setIsRunning(true);
-    } else {
-      void handlePastureSnapshot();
-    }
-  };
-
   const handleEncerrar = async () => {
     setIsRunning(false);
     stopCameraStream();
@@ -647,15 +613,9 @@ export function SmartCameraView({
             ref={videoRef}
             playsInline
             muted
-            className={`h-full w-full object-cover ${
-              source === 'demo' ? 'opacity-15' : 'opacity-100'
-            }`}
+            className="h-full w-full object-cover"
           />
         )}
-
-        {source === 'demo' && !pastureImageUrl ? (
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(32,201,151,0.14),_#0E1412_75%)]" />
-        ) : null}
 
         <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-dark-background/85 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-dark-background/95 via-dark-background/70 to-transparent" />
@@ -750,15 +710,6 @@ export function SmartCameraView({
 
             <button
               type="button"
-              onClick={handleStartDemo}
-              className="flex min-h-[40px] items-center gap-2 rounded-[10px] px-3 text-left text-[13px] font-semibold text-tech-green hover:bg-dark-surface-container"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Simular (Demo)</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => void handleCaptureDataset()}
               className="flex min-h-[40px] items-center gap-2 rounded-[10px] px-3 text-left text-[13px] font-semibold text-dark-on-surface-variant hover:bg-dark-surface-container"
             >
@@ -768,7 +719,7 @@ export function SmartCameraView({
           </div>
         ) : null}
 
-        {modelError && source !== 'demo' ? (
+        {modelError ? (
           <div className="flex items-center justify-between gap-2 rounded-[12px] border border-warning bg-warning-container p-2.5 text-on-warning-container">
             <span className="text-[12px] font-semibold leading-snug">
               Falha ao carregar IA: {modelError}
@@ -834,14 +785,16 @@ export function SmartCameraView({
               />
             </label>
 
-            <button
-              type="button"
-              onClick={handleStartDemo}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[10px] border border-dark-outline-variant bg-dark-surface-container text-[12px] font-semibold text-tech-green"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Simular Demo</span>
-            </button>
+            <label className="inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-dark-outline-variant bg-dark-surface-container text-[12px] font-semibold text-tech-green">
+              <ImagePlus className="h-4 w-4" />
+              <span>Usar foto</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePasturePhotoUpload}
+                className="hidden"
+              />
+            </label>
           </div>
         </div>
       ) : null}

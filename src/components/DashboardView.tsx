@@ -22,8 +22,9 @@ interface DashboardViewProps {
   onNavigate: (screen: AppScreen) => void;
 }
 
-function getAverageReliability(sessions: readonly CountSession[]): string {
-  if (sessions.length === 0) return '97,4%';
+function getAverageReliability(
+  sessions: readonly CountSession[]
+): { label: string; sublabel: string } {
   let sum = 0;
   let count = 0;
   for (const s of sessions) {
@@ -32,8 +33,16 @@ function getAverageReliability(sessions: readonly CountSession[]): string {
       count++;
     }
   }
-  if (count === 0) return '96,5%';
-  return `${((sum / count) * 100).toFixed(1).replace('.', ',')}%`;
+  if (count === 0) {
+    return { label: '—', sublabel: 'aguardando contagem' };
+  }
+  const avg = (sum / count) * 100;
+  const sublabel =
+    avg >= 75 ? 'qualidade alta' : avg >= 50 ? 'qualidade média' : 'revisar luz/ângulo';
+  return {
+    label: `${avg.toFixed(1).replace('.', ',')}%`,
+    sublabel,
+  };
 }
 
 function formatBuildTime(iso: string): string {
@@ -70,7 +79,7 @@ export function DashboardView({
     latestSession?.indicators?.uniqueConfirmed ??
     latestSession?.counts.total ??
     0;
-  const avgReliability = getAverageReliability(sessions);
+  const reliability = getAverageReliability(sessions);
 
   return (
     <div className="mx-auto flex min-h-[100dvh] max-w-[430px] flex-col justify-between bg-light-surface text-light-on-surface">
@@ -150,8 +159,8 @@ export function DashboardView({
                   maxLength={60}
                   value={lotName}
                   onChange={(e) => onChangeLotName(e.target.value)}
-                  placeholder="Curral Norte · Porteira A"
-                  className="w-full rounded-[10px] border border-transparent bg-transparent p-0 font-headline text-[21px] font-bold leading-[26px] tracking-[-0.15px] text-light-on-surface outline-none focus:border-light-outline-variant focus:bg-light-surface-container-low focus:px-2"
+                  placeholder="Nome do lote ou pasto (opcional)"
+                  className="w-full rounded-[10px] border border-transparent bg-transparent p-0 font-headline text-[21px] font-bold leading-[26px] tracking-[-0.15px] text-light-on-surface placeholder:text-light-on-surface-variant/60 outline-none focus:border-light-outline-variant focus:bg-light-surface-container-low focus:px-2"
                 />
               </div>
             </div>
@@ -230,10 +239,10 @@ export function DashboardView({
                 </header>
                 <div className="flex flex-col gap-1">
                   <p className="font-headline text-[32px] font-extrabold leading-[36px] tracking-[-0.25px] tabular-nums text-light-on-surface">
-                    {avgReliability}
+                    {reliability.label}
                   </p>
-                  <span className="text-[12px] font-semibold text-light-secondary">
-                    qualidade alta
+                  <span className="text-[12px] font-semibold text-light-on-surface-variant">
+                    {reliability.sublabel}
                   </span>
                 </div>
               </article>
@@ -264,17 +273,19 @@ export function DashboardView({
                   Nenhuma sessão registrada ainda
                 </p>
                 <p className="mt-1 text-[13px] text-light-on-surface-variant">
-                  Toque em &quot;Iniciar contagem&quot; para abrir a câmera,
-                  vídeo ou modo Demo.
+                  Toque em &quot;Iniciar contagem&quot; para abrir a câmera ou
+                  selecionar um vídeo/foto.
                 </p>
               </div>
             ) : (
               <div className="flex flex-col gap-3">
                 {sessions.slice(0, 3).map((session, idx) => {
                   const ind = session.indicators;
-                  const entries = ind?.entries ?? session.counts.total;
-                  const exits = ind?.exits ?? 0;
                   const uniques = ind?.uniqueConfirmed ?? session.counts.total;
+                  const occupancy = ind?.occupancy ?? session.counts.total;
+                  const reidCount = session.events.filter(
+                    (e) => e.identity_status === 'MATCHED'
+                  ).length;
 
                   if (idx === 0) {
                     return (
@@ -298,32 +309,32 @@ export function DashboardView({
                             </span>
                           </div>
                           <span className="rounded-full bg-light-secondary-container px-2.5 py-1 font-mono text-[12px] font-semibold tabular-nums text-light-on-secondary-container">
-                            {session.mode === 'porteira' ? 'Fluxo' : 'A Pasto'}
+                            {session.mode === 'porteira' ? 'Ao vivo' : 'A Pasto'}
                           </span>
                         </div>
                         <div className="grid grid-cols-3 gap-2 border-t border-light-outline-variant pt-2.5">
                           <div className="flex flex-col">
                             <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                              Entradas
-                            </span>
-                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-secondary">
-                              +{entries}
-                            </span>
-                          </div>
-                          <div className="flex flex-col">
-                            <span className="text-[12px] font-semibold text-light-on-surface-variant">
-                              Saídas
-                            </span>
-                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-tertiary">
-                              -{exits}
-                            </span>
-                          </div>
-                          <div className="flex flex-col">
-                            <span className="text-[12px] font-semibold text-light-on-surface-variant">
                               Únicos
                             </span>
-                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-on-surface">
+                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-secondary">
                               {uniques}
+                            </span>
+                          </div>
+                          <div className="flex flex-col">
+                            <span className="text-[12px] font-semibold text-light-on-surface-variant">
+                              Na tela
+                            </span>
+                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-on-surface">
+                              {occupancy}
+                            </span>
+                          </div>
+                          <div className="flex flex-col">
+                            <span className="text-[12px] font-semibold text-light-on-surface-variant">
+                              Re-ID
+                            </span>
+                            <span className="font-headline text-[16px] font-bold tabular-nums text-light-tertiary">
+                              {reidCount}
                             </span>
                           </div>
                         </div>
@@ -347,7 +358,7 @@ export function DashboardView({
                             'pt-BR',
                             { hour: '2-digit', minute: '2-digit' }
                           )}{' '}
-                          · +{entries} / -{exits} · {uniques} únicos
+                          · {uniques} únicos · {reidCount} Re-ID
                         </span>
                       </div>
                       <ChevronRight className="h-5 w-5 shrink-0 text-light-on-surface-variant" />
