@@ -36,6 +36,17 @@ function getAverageReliability(sessions: readonly CountSession[]): string {
   return `${((sum / count) * 100).toFixed(1).replace('.', ',')}%`;
 }
 
+function formatBuildTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function formatDuration(start: number, end: number): string {
   const secs = Math.max(1, Math.round((end - start) / 1000));
   const mins = Math.floor(secs / 60);
@@ -114,6 +125,12 @@ export function DashboardView({
 
         {/* Main Content */}
         <main className="flex flex-col gap-6 px-4 py-4 pb-28">
+          {/* Build / Commit Stamp */}
+          <div className="flex items-center justify-between rounded-[12px] border border-light-outline-variant bg-light-surface-container-low px-3 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-light-on-surface-variant">
+            <span>Commit #{__APP_COMMIT_SHA__}</span>
+            <span>Atualizado {formatBuildTime(__APP_BUILD_TIME__)}</span>
+          </div>
+
           {/* Primary Action Zone (One-handed quick launch) */}
           <section
             aria-label="Iniciar contagem"

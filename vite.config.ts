@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,29 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveCommitSha(): string {
+  const envSha =
+    process.env.CF_PAGES_COMMIT_SHA ??
+    process.env.WORKERS_CI_COMMIT_SHA ??
+    process.env.GITHUB_SHA;
+  if (envSha && envSha.trim().length >= 7) {
+    return envSha.trim().slice(0, 7);
+  }
+  try {
+    return execSync('git rev-parse --short HEAD', {
+      cwd: __dirname,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return 'local';
+  }
+}
+
+const APP_COMMIT_SHA = resolveCommitSha();
+const APP_BUILD_TIME = new Date().toISOString();
 
 /**
  * Copia os binários WASM/MJS do onnxruntime-web para public/ort
@@ -59,6 +83,10 @@ const securityHeaders = {
 };
 
 export default defineConfig({
+  define: {
+    __APP_COMMIT_SHA__: JSON.stringify(APP_COMMIT_SHA),
+    __APP_BUILD_TIME__: JSON.stringify(APP_BUILD_TIME),
+  },
   plugins: [
     copyOrtAssetsPlugin(),
     react(),
